@@ -1,5 +1,6 @@
 // Notizbuch-Editor: Seiten anzeigen, mit Stift/Maus zeichnen, Lasso, Text, Rückgängig, Zoom.
 import { createFindBar, takeFind } from './findui.js';
+import { openTutor } from './tutor.js';
 import { store, uid, newPage, changes, PAGE_SIZES } from './store.js';
 import * as ink from './ink.js';
 import { h, icon, menu, modal, confirmDialog, promptText, toast, progress, pickFiles, download, safeName } from './ui.js';
@@ -1522,6 +1523,18 @@ export async function openEditor(root, nbId, embed = null) {
     finder.open(q, pageId);
   }
 
+  // Tutor (tutor.js): Claude erklärt die Seite – bei langen Seiten den sichtbaren Ausschnitt
+  async function tutorPage(pv) {
+    await flush();
+    const p = pv.page, r = pv.el.getBoundingClientRect(), sr = scroller.getBoundingClientRect();
+    let region = null;
+    if (p.h > p.w * 1.6) {
+      const y0 = Math.max(0, (sr.top - r.top) / E.scale), y1 = Math.min(p.h, (sr.bottom - r.top) / E.scale);
+      if (y1 > y0) region = { x: 0, y: y0, w: p.w, h: Math.max(200, y1 - y0) };
+    }
+    openTutor({ page: p, region, title: nb.title });
+  }
+
   // ---------- Seitenverwaltung ----------
   function currentIndex() {
     const sr = scroller.getBoundingClientRect(), mid = sr.top + sr.height / 2;
@@ -1650,6 +1663,8 @@ export async function openEditor(root, nbId, embed = null) {
       return;
     }
     menu(anchor, [
+      { icon: 'sparkle', label: 'Tutor zu dieser Seite …', onClick: () => tutorPage(pv) },
+      { sep: true },
       { icon: 'pagePlus', label: 'Neue Seite danach', onClick: () => addPageAfter(i) },
       { icon: 'copy', label: 'Seite duplizieren', onClick: () => duplicatePage(i) },
       { icon: 'image', label: 'Bild einfügen …', onClick: () => insertImage(pv) },
@@ -2032,7 +2047,10 @@ export async function openEditor(root, nbId, embed = null) {
   }
   if (!card && !embed) { // aus der Suche in der Bibliothek: gleich zur Fundstelle
     const f = takeFind();
+    let go = null;
+    try { go = JSON.parse(sessionStorage.getItem('notizen.goto')); sessionStorage.removeItem('notizen.goto'); } catch { /* egal */ }
     if (f?.nb === nb.id && f.q) openFind(f.q, f.page);
+    else if (go?.nb === nb.id && E.pages[go.page - 1]) jumpTo(go.page - 1); // aus dem Quiz: „Folie ansehen“
     // neue, leere getippte Notiz: gleich ein Textfeld oben auf der ersten Seite
     else if (nb.typed && E.pages.length === 1 && !E.pages[0].texts.length && !E.pages[0].strokes.length) {
       const pv = E.pvs.get(E.pages[0].id);

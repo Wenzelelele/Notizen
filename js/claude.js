@@ -11,6 +11,7 @@ import { cloudConfigured, currentUser, accessToken, userFiles, pool } from './cl
 import { renderPage, snapshot } from './cards.js';
 import { strokeBBox } from './ink.js';
 import { syncEvents, syncDialog } from './sync.js';
+import { docsFor } from './find.js';
 
 export const MCP_URL = CLOUD.url ? CLOUD.url.replace(/\/+$/, '') + '/functions/v1/notizen-mcp' : '';
 const SETTINGS_KEY = 'notizen.claude';
@@ -239,6 +240,43 @@ export async function deletePreviews(onProgress = () => {}) {
   });
 }
 
+// ---------- Skripttext für Claude (MCP: read_script, read_note) ----------
+// Text der Folien/PDF-Seiten jeder Notiz als scripts/<notiz>.json.gz – damit Claude im Chat Quizfragen und
+// Probeklausuren aus den Skripten erstellen kann. Klein (wenige KB je Skript); nur neu, wenn sich der Text ändert.
+let scriptsBusy = false;
+const hashOf = s => { let x = 5381; for (let i = 0; i < s.length; i++) x = ((x * 33) ^ s.charCodeAt(i)) >>> 0; return x.toString(36) + ':' + s.length; };
+async function gz(text) {
+  return new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
+}
+async function uploadScripts() {
+  if (scriptsBusy || !loggedIn() || !navigator.onLine || typeof CompressionStream === 'undefined') return;
+  scriptsBusy = true;
+  try {
+    const done = (await store.getMeta('claudeScripts')) || {};
+    const nbs = (await store.getAll('notebooks')).filter(nb => nb.kind !== 'card' && nb.kind !== 'quiz' && nb.pageIds?.length)
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    for (const nb of nbs) {
+      if (busyRoute() || document.visibilityState !== 'visible' || !navigator.onLine) break;
+      if (done[nb.id]?.at === nb.updatedAt && done[nb.id]?.v === 1) continue; // Notiz unverändert
+      const pages = await store.getMany('pages', nb.pageIds);
+      if (pages.some(p => !p)) continue; // noch nicht ganz da
+      const { docs, complete } = await docsFor(pages);
+      if (!complete) continue; // PDF (noch) nicht lesbar – später nochmal
+      const list = docs.map((d, i) => ({ n: i + 1, text: (d?.raw || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim() })).filter(x => x.text);
+      const sig = hashOf(nb.title + '\u0001' + list.map(x => x.n + ':' + x.text).join('\u0001'));
+      if (done[nb.id]?.sig !== sig) {
+        if (list.length) await userFiles.put(`scripts/${nb.id}.json.gz`, await gz(JSON.stringify({ at: Date.now(), title: nb.title, pages: list })), 'application/gzip');
+        else if (done[nb.id]?.sig) await userFiles.del(`scripts/${nb.id}.json.gz`).catch(() => {});
+      }
+      done[nb.id] = { at: nb.updatedAt, sig, v: 1 };
+      await store.setMeta('claudeScripts', done);
+      await sleep(150);
+    }
+  } catch (err) {
+    if (!offlineError(err)) console.warn('Skripttext für Claude', err);
+  } finally { scriptsBusy = false; }
+}
+
 let started = false;
 export async function startClaude() {
   if (started) return;
@@ -255,6 +293,9 @@ export async function startClaude() {
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(work, 1500); });
   setInterval(work, 30000);
   setTimeout(work, 4000);
+  setInterval(uploadScripts, 90000);
+  setTimeout(uploadScripts, 8000);
+  syncEvents.addEventListener('status', () => setTimeout(uploadScripts, 3000));
 }
 
 // ---------- Dialog in der Bibliothek ----------

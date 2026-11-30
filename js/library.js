@@ -23,6 +23,8 @@ import { checkInbox, inboxDialog } from './inbox.js';
 import { storageDialog, shrinkWithProgress } from './storage.js';
 import { mergeDialog } from './merge.js';
 import { contentResults, keywordDialog, offlineCheck, takeLibSearch, LIBQ_KEY, FIND_KEY } from './findui.js';
+import { isQuiz } from './quiz.js';
+import { aiSettingsDialog } from './ai.js';
 
 const COVERS = ['#2f6fed', '#e0533d', '#2e9e6b', '#8a55d6', '#f0a020', '#3b4252', '#d94d8a', '#1a9bb0'];
 const FOLDER_KEY = 'notizen.folder';
@@ -59,13 +61,13 @@ export async function showLibrary(root) {
 
   // ---------- Ordnerbaum ----------
   // Nachschlage-Tabellen statt bei jeder Frage alle Ordner/Notizen durchzugehen (index() läuft vor jedem Aufbau)
-  let fmap = new Map(), kids = new Map(), notesBy = new Map(), cardsBy = new Map();
+  let fmap = new Map(), kids = new Map(), notesBy = new Map(), cardsBy = new Map(), quizBy = new Map();
   function index() {
     fmap = new Map(folders.map(f => [f.id, f]));
-    kids = new Map(); notesBy = new Map(); cardsBy = new Map();
+    kids = new Map(); notesBy = new Map(); cardsBy = new Map(); quizBy = new Map();
     const add = (m, k, v) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
     for (const f of folders) add(kids, parentOf(f), f);
-    for (const nb of notebooks) add(isCard(nb) ? cardsBy : notesBy, folderOf(nb), nb);
+    for (const nb of notebooks) add(isCard(nb) ? cardsBy : isQuiz(nb) ? quizBy : notesBy, folderOf(nb), nb);
   }
   const byId = id => fmap.get(id);
   const parentOf = f => (f.parentId && fmap.has(f.parentId) ? f.parentId : null);
@@ -150,7 +152,7 @@ export async function showLibrary(root) {
     let ids = [];
     try { ids = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch { /* egal */ }
     const all = new Map(notebooks.map(nb => [nb.id, nb]));
-    return ids.map(id => all.get(id)).filter(nb => nb && !isCard(nb)).slice(0, 6);
+    return ids.map(id => all.get(id)).filter(nb => nb && !isCard(nb) && !isQuiz(nb)).slice(0, 6);
   }
   const folderPath = id => pathTo(id).map(f => f.name).join(' › ');
 
@@ -199,6 +201,7 @@ export async function showLibrary(root) {
     const subs = subfolders(current).sort((a, b) => isCardFolder(b) - isCardFolder(a) || byOrder(a, b) || byName(a, b));
     // in Ordnern: importierte OneNote-Seiten in OneNote-Reihenfolge, eigene Notizen davor
     const notes = notesIn(current).sort(current ? (a, b) => byOrder(a, b) || byDate(a, b) : byDate);
+    const quizzes = [...(quizBy.get(current) || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const flash = cardsIn(current).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const learnable = cardsUnder(current);
     // oberste Ebene: schnell zurück zu dem, woran man zuletzt saß (lohnt sich, sobald es Ordner gibt)
@@ -208,16 +211,17 @@ export async function showLibrary(root) {
       recent.length ? h('section', {}, h('h3', { class: 'sec-title' }, 'Zuletzt geöffnet'),
         h('div', { class: 'grid recent' }, recent.map(nb => card(nb, folderOf(nb) ? byId(folderOf(nb)).name : '')))) : null,
       subs.length ? h('section', {}, h('h3', { class: 'sec-title' }, 'Ordner'), h('div', { class: 'fgrid' }, subs.map(folderCard))) : null,
+      quizzes.length ? h('section', {}, h('h3', { class: 'sec-title' }, `Quiz & Probeklausuren · ${quizzes.length}`), h('div', { class: 'fgrid' }, quizzes.map(quizCard))) : null,
       flash.length ? h('section', {}, h('h3', { class: 'sec-title' }, `Karteikarten · ${flash.length}`), h('div', { class: 'cgrid' }, flash.map(flashCard))) : null,
       notes.length ? h('section', {}, subs.length || flash.length || recent.length ? h('h3', { class: 'sec-title' }, 'Notizen') : null, h('div', { class: 'grid' }, notes.map(nb => card(nb)))) : null,
-      !subs.length && !notes.length && !flash.length ? empty(here) : null];
+      !subs.length && !notes.length && !flash.length && !quizzes.length ? empty(here) : null];
   }
   // Suche: auf der obersten Ebene über alle Ordner, jedes Wort muss im Titel (Notiz) bzw. Namen (Ordner) vorkommen.
   // In einem Ordner nur dort (samt Unterordnern) – und zuerst im Text der Skripte (find.js).
   let stopContent = null, contentT = 0;
   const scopeNotesOf = fid => {
     const order = descendants(fid).filter(id => !isCardFolder(byId(id))), ids = new Set(order);
-    return notebooks.filter(nb => !isCard(nb) && ids.has(folderOf(nb)))
+    return notebooks.filter(nb => !isCard(nb) && !isQuiz(nb) && ids.has(folderOf(nb)))
       .sort((a, b) => order.indexOf(folderOf(a)) - order.indexOf(folderOf(b)) || byOrder(a, b) || byDate(a, b));
   };
   const scopeNotes = () => scopeNotesOf(current);
@@ -239,7 +243,7 @@ export async function showLibrary(root) {
     const inFolder = current && !isCardFolder(byId(current));
     const scope = inFolder ? new Set(descendants(current)) : null;
     const fs = folders.filter(f => !isCardFolder(f) && hit(f.name) && (!scope || (f.id !== current && scope.has(f.id)))).sort(byName);
-    const ns = notebooks.filter(nb => !isCard(nb) && hit(nb.title) && (!scope || scope.has(folderOf(nb)))).sort(byDate);
+    const ns = notebooks.filter(nb => !isCard(nb) && !isQuiz(nb) && hit(nb.title) && (!scope || scope.has(folderOf(nb)))).sort(byDate);
     const MAX = 60;
     if (inFolder) {
       const host = h('div', { class: 'fr-host' });
@@ -354,6 +358,65 @@ export async function showLibrary(root) {
           h('div', { class: 't' }, nb.title),
           h('div', { class: 's' }, where != null ? where || fmtDate(nb.updatedAt) : n > 1 ? `${n} Seiten · ${fmtDate(nb.updatedAt)}` : fmtDate(nb.updatedAt))),
         h('button', { class: 'ibtn sm', title: 'Optionen', 'aria-label': 'Optionen', onclick: e => nbMenu(nb, e.currentTarget) }, icon('more'))));
+  }
+
+  // ---------- Quiz (quiz.js) ----------
+  function quizCard(q) {
+    const now = Date.now(), qs = q.questions || [];
+    const due = qs.filter(x => !x.srs || x.srs.state === 'new' || x.srs.due <= now).length;
+    const last = (q.attempts || []).filter(a => a.finished).slice(-1)[0];
+    const info = [`${qs.length} Fragen`, q.timeLimit ? `${q.timeLimit} Min` : '', last ? `zuletzt Note ${last.grade}` : due ? `${due} zu üben` : 'alles gelernt'].filter(Boolean).join(' · ');
+    return h('div', { class: 'fcard quiz', oncontextmenu: e => { e.preventDefault(); quizMenu(q, e.currentTarget); } },
+      h('button', { class: 'fopen', onclick: () => { location.hash = 'quiz/' + q.id; } },
+        h('span', { class: 'fico', style: { '--c': '#8a55d6' } }, icon(q.exam ? 'file' : 'learn')),
+        h('span', { class: 'ftext' }, h('b', {}, q.title), h('span', { class: 'muted small' }, info))),
+      h('button', { class: 'ibtn sm', title: 'Optionen', 'aria-label': 'Quizoptionen', onclick: e => quizMenu(q, e.currentTarget) }, icon('more')));
+  }
+  function quizMenu(q, anchor) {
+    menu(anchor, [
+      { icon: 'edit', label: 'Umbenennen', onClick: async () => {
+        const t = await promptText('Quiz umbenennen', q.title);
+        if (t) { q.title = t; await store.put('notebooks', q); render(); }
+      } },
+      { icon: 'folder', label: 'In Ordner verschieben', onClick: () => moveDialog(q) },
+      { icon: 'undo', label: 'Lernstand zurücksetzen', onClick: async () => {
+        for (const x of q.questions || []) delete x.srs;
+        await store.put('notebooks', q); render(); toast('Alle Fragen gelten wieder als neu');
+      } },
+      { sep: true },
+      { icon: 'trash', label: 'Löschen', danger: true, onClick: async () => {
+        if (!(await confirmDialog('Quiz löschen?', `„${q.title}“ mit allen Fragen und Ergebnissen wird gelöscht.`, 'Löschen', true))) return;
+        await store.del('notebooks', q.id);
+        await reload();
+      } },
+    ]);
+  }
+  // Auftrag für Claude zum Kopieren: Claude liest die Skripte (read_script) und legt das Quiz an (create_quiz)
+  async function quizPrompt(f) {
+    let kind = 'exam', count = 20;
+    const scripts = scopeNotesOf(f.id).map(nb => `„${nb.title}“`).join(', ');
+    const text = h('textarea', { class: 'input', rows: 8, readonly: true });
+    const draw = () => {
+      text.value = kind === 'exam'
+        ? `Erstelle mit dem Notizen-Connector eine Probeklausur für „${f.name}“ (Ordner-id ${f.id}): Lies die Skripte im Ordner mit read_script (${scripts || 'alle Notizen dort'}). Gemischte Aufgaben wie in einer echten Klausur – vor allem Freitext („Nennen Sie…“, „Erklären Sie…“, „Begründen Sie…“) mit Musterlösung und Punkten, dazu einige Auswahl- und Richtig/Falsch-Fragen. Etwa 50 Punkte, Zeitlimit 60 Minuten, jede Aufgabe mit Thema und Quelle (Skript und Seite). Lege sie mit create_quiz an (exam: true).`
+        : `Erstelle mit dem Notizen-Connector ein Lern-Quiz mit ${count} Fragen für „${f.name}“ (Ordner-id ${f.id}): Lies die Skripte im Ordner mit read_script (${scripts || 'alle Notizen dort'}). Gemischte Fragetypen (Auswahl, Mehrfachauswahl, Richtig/Falsch, Lückentext, kurze Freitext-Fragen), die wichtigsten Inhalte aller Skripte abdecken, jede Frage mit Thema, kurzer Erklärung und Quelle (Skript und Seite). Lege es mit create_quiz an.`;
+    };
+    draw();
+    const copy = async () => {
+      try { await navigator.clipboard.writeText(text.value); toast('Auftrag kopiert – jetzt im Claude-Chat einfügen'); }
+      catch { text.focus(); text.select(); toast('Markiert – jetzt kopieren'); }
+    };
+    await modal({
+      title: 'Quiz mit Claude erstellen',
+      body: h('div', { class: 'help' },
+        h('p', {}, 'Claude erstellt die Fragen im Chat aus deinen Skripten – mit deinem Claude-Abo, ohne Zusatzkosten. Der Connector „Notizen“ muss im Chat eingeschaltet sein. Das Quiz erscheint danach hier im Ordner.'),
+        field('Art', seg([['exam', 'Probeklausur'], ['quiz', 'Lern-Quiz']], kind, v => { kind = v; draw(); })),
+        field('Auftrag für Claude (kannst du im Chat noch anpassen)', text),
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: copy }, icon('copy'), 'Kopieren'),
+          h('a', { class: 'btn', href: 'https://claude.ai/new', target: '_blank', rel: 'noopener' }, 'Claude öffnen')),
+        h('p', { class: 'muted small' }, 'Tipp: Skripte müssen durchsuchbar sein (Offline-Check), sonst sieht Claude den Folientext nicht. Die App lädt den Text dafür automatisch hoch, wenn du angemeldet bist.')),
+      actions: [{ label: 'Schließen', value: null }],
+    });
   }
 
   // ---------- Karteikarten ----------
@@ -606,6 +669,7 @@ export async function showLibrary(root) {
       } },
       { icon: 'search', label: 'Stichwortverzeichnis', onClick: () => { if (current !== f.id) go(f.id); showKeywords(); } },
       { icon: 'check', label: 'Offline-Check (Klausur)', onClick: () => offlineCheck(scopeNotesOf(f.id), f.name).then(() => reload()) },
+      { icon: 'learn', label: 'Quiz mit Claude erstellen …', onClick: () => quizPrompt(f) },
       { sep: true },
       { icon: 'file', label: 'Lange Seiten aufteilen …', onClick: async () => {
         const ids = descendants(f.id); // samt Unterordnern
@@ -818,6 +882,7 @@ export async function showLibrary(root) {
     menu(anchor, [
       { icon: 'sync', label: 'Synchronisieren …', onClick: () => syncDialog(reload) },
       { icon: 'sparkle', label: 'Claude (MCP) …', onClick: () => claudeDialog(reload) },
+      { icon: 'sparkle', label: 'KI in der App (Tutor, Bewertung) …', onClick: () => aiSettingsDialog() },
       { icon: 'upload', label: 'PDFs aus Safari …', onClick: () => inboxDialog(reload) },
       { icon: 'file', label: 'Speicher …', onClick: () => storageDialog(reload) },
       { sep: true },

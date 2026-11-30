@@ -4,6 +4,7 @@ import { closeMenus, toast } from './ui.js';
 import { startAutoSync } from './sync.js';
 import { showReview } from './review.js';
 import { showOcclusion } from './occlusion.js';
+import { showQuiz } from './quiz.js';
 import { versionLabel } from './version.js';
 import { startClaude, showConsent } from './claude.js';
 
@@ -22,10 +23,11 @@ async function route() {
   try {
     if (destroy) { const d = destroy; destroy = null; await d(); } // speichert u. a. die offene Notiz
     if (updateReady && !busy()) { applyUpdate(); return; }
-    const m = location.hash.match(/^#nb\/(.+)$/), lern = location.hash.match(/^#lernen(?:\/(.+))?$/), occl = location.hash.match(/^#abdecken\/(.+)$/);
+    const m = location.hash.match(/^#nb\/(.+)$/), quiz = location.hash.match(/^#quiz\/(.+)$/), lern = location.hash.match(/^#lernen(?:\/(.+))?$/), occl = location.hash.match(/^#abdecken\/(.+)$/);
     const d = m ? await openEditor(app, decodeURIComponent(m[1]))
       : lern ? await showReview(app, lern[1] ? decodeURIComponent(lern[1]) : null)
       : occl ? await showOcclusion(app, decodeURIComponent(occl[1]))
+      : quiz ? await showQuiz(app, decodeURIComponent(quiz[1]))
       : await showLibrary(app);
     if (my !== seq) { await d?.(); return; }
     destroy = d;
@@ -46,7 +48,7 @@ navigator.storage?.persist?.().catch(() => {});
 // Updates: Der Service Worker holt eine neue Version im Hintergrund. Steht sie bereit, lädt die App sich neu –
 // sofort, wenn keine Notiz offen ist, sonst beim nächsten Wechsel zur Übersicht (dann ist alles gespeichert).
 let updateReady = false;
-const busy = () => /^#(nb|abdecken)\//.test(location.hash);
+const busy = () => /^#(nb|abdecken|quiz)\//.test(location.hash);
 function applyUpdate() {
   try { sessionStorage.setItem('notizen.updated', '1'); } catch { /* egal */ }
   location.reload();
