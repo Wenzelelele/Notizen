@@ -597,3 +597,16 @@ img[data-cover]:not([src]) { visibility: hidden; }
 .tt-input { flex: 1; resize: none; min-height: 46px; }
 .qz-attempt .badge { padding: 1px 8px; border-radius: 999px; background: #e0a020; color: #fff; font-size: 12px; font-weight: 700; }
 .qz-extras .btn.sm, .qz-step .btn.sm { padding: 7px 12px; font-size: 14px; }
+
+/* Klausur-Planer in der Lern-Übersicht (exam.js) */
+.lp-exams { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.lp-exam { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+.lp-exam.endspurt { border-color: #e0a020; }
+.lp-exam-main { display: flex; flex-direction: column; gap: 6px; width: 100%; padding: 12px 14px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.lp-exam-main:active { background: var(--panel2); }
+.lp-exam-top, .lp-exam-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lp-exam-line .badge { min-width: 20px; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; text-align: center; }
+.lp-tag { padding: 1px 8px; border-radius: 999px; background: #e0a020; color: #fff; font-size: 12px; font-weight: 700; }
+.lp-forecast { display: grid; gap: 4px; }
+.lp-forecast .qz-bar { height: 5px; }
+.lp-suggest { display: block; margin: 0 14px 12px; font-size: 14px; }

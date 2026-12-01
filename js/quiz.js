@@ -10,6 +10,7 @@ import { newSrs, rate } from './srs.js';
 import { fold } from './find.js';
 import { hasKey, gradeFree, aiSettingsDialog } from './ai.js';
 import { openTutor } from './tutor.js';
+import { examOf, capDue } from './exam.js';
 
 export const isQuiz = nb => nb?.kind === 'quiz';
 export const quizMax = quiz => (quiz.questions || []).reduce((s, q) => s + (q.points || 1), 0);
@@ -136,6 +137,97 @@ function answerUI(q, initial, onChange = () => {}) {
 const questionText = q => (q.type === 'cloze' ? null : h('div', { class: 'qz-q' }, q.q));
 const metaLine = (q, extra = '') => h('div', { class: 'qz-meta' }, [TYPE_NAMES[q.type], `${fmtP(q.points || 1)} P`, q.topic, extra].filter(Boolean).join(' · '));
 
+// ---------- Helfer für eine Frage (Quiz-Ansicht und gemeinsame Lernrunde in review.js) ----------
+const verdict = (ok, q, extra = '') => h('div', { class: 'qz-verdict ' + (ok === true ? 'ok' : ok === 'part' ? 'part' : 'bad') },
+  ok === true ? 'Richtig' : ok === 'part' ? 'Teilweise richtig' : 'Leider falsch', extra ? ' · ' + extra : '');
+const explain = q => (q.explanation ? h('p', { class: 'qz-expl' }, q.explanation) : null);
+// getQuiz: liefert das aktuelle Quiz; returnTo: wohin „Zurück“ aus dem Skript führt (z. B. 'quiz/<id>', 'lernen/<fach>')
+function helpers(getQuiz, returnTo) {
+  // Folie zur Frage öffnen – „Zurück“ im Editor führt wieder hierher
+  function openSource(q) {
+    const s = q.source;
+    if (!s?.noteId) return;
+    try {
+      sessionStorage.setItem('notizen.return:' + s.noteId, returnTo);
+      sessionStorage.setItem('notizen.goto', JSON.stringify({ nb: s.noteId, page: s.page || 1 }));
+    } catch { /* egal */ }
+    location.hash = 'nb/' + s.noteId;
+  }
+  async function sourcePage(q) {
+    const s = q.source;
+    if (!s?.noteId) return null;
+    const nb = await store.get('notebooks', s.noteId);
+    const pid = nb?.pageIds?.[(s.page || 1) - 1];
+    return pid ? await store.get('pages', pid) : null;
+  }
+  const tutorFor = async (q, given) => openTutor({
+    page: await sourcePage(q),
+    title: q.topic || getQuiz().title,
+    question: `Frage aus meinem Quiz: ${q.type === 'cloze' ? q.q.replace(/\[\[([^\]|]+)[^\]]*\]\]/g, '___') : q.q}` +
+      (q.options ? '\nOptionen: ' + q.options.join(' | ') : '') +
+      (q.answer ? `\nMusterlösung: ${q.answer}` : '') +
+      (given != null && given !== '' ? `\nMeine Antwort: ${typeof given === 'string' ? given : JSON.stringify(given)}` : '') +
+      '\nErklär mir bitte, worum es geht und was die richtige Antwort ist.',
+  });
+  const extras = (q, given) => h('div', { class: 'qz-extras' },
+    q.source?.noteId ? h('button', { class: 'btn sm', type: 'button', onclick: () => openSource(q) }, icon('book'), `Folie ansehen (S. ${q.source.page || 1})`) : null,
+    h('button', { class: 'btn sm', type: 'button', onclick: () => (hasKey() ? tutorFor(q, given) : aiSettingsDialog()) }, icon('sparkle'), 'Tutor fragen'));
+  async function slideTextOf(q) {
+    try {
+      const p = await sourcePage(q);
+      if (!p) return '';
+      const { docsFor } = await import('./find.js');
+      return (await docsFor([p])).docs[0]?.raw || '';
+    } catch { return ''; }
+  }
+  return { openSource, sourcePage, tutorFor, extras, slideTextOf };
+}
+
+// Eine Frage stellen, prüfen und bewerten. onGraded(g): 1 = falsch, 2 = teilweise, 3 = richtig; onNext(): weiter
+export function askQuestion({ host, quiz, q, returnTo, onGraded, onNext, label = null }) {
+  const { extras, slideTextOf } = helpers(() => quiz, returnTo);
+  const ui = answerUI(q, null);
+  const fb = h('div', { class: 'qz-feedback' });
+  const foot = h('div', { class: 'qz-actions' }, h('button', { class: 'btn primary', type: 'button', onclick: check }, 'Prüfen'));
+  let graded = false;
+  const grade = g => { if (!graded) { graded = true; onGraded(g); } };
+  fill(host, h('section', { class: 'qz-card' }, metaLine(q, label), questionText(q), ui.el, fb, foot));
+  host.querySelector('input, textarea')?.focus({ preventScroll: true });
+  const nextBtn = () => h('button', { class: 'btn primary', type: 'button', onclick: onNext }, 'Weiter');
+  async function check() {
+    const given = ui.get();
+    if (q.type === 'free') { await checkFree(given); return; }
+    const r = autoCheck(q, given);
+    ui.lock();
+    fill(fb, verdict(r.ok, q), explain(q), extras(q, given));
+    grade(r.ok === true ? 3 : r.ok === 'part' ? 2 : 1);
+    fill(foot, nextBtn());
+  }
+  async function checkFree(given) {
+    ui.lock();
+    fill(foot);
+    const model = h('div', { class: 'qz-model' }, h('b', {}, 'Musterlösung: '), q.answer || '–');
+    if (hasKey() && given?.trim()) {
+      fill(fb, h('p', { class: 'muted' }, 'KI bewertet …'));
+      try {
+        const r = await gradeFree(q, given, await slideTextOf(q));
+        const f = r.points / (q.points || 1);
+        fill(fb, verdict(f >= 0.99 ? true : f > 0 ? 'part' : false, q, `${fmtP(r.points)}/${fmtP(q.points || 1)} P`),
+          h('p', {}, r.feedback), model, explain(q), extras(q, given));
+        grade(f >= 0.99 ? 3 : f >= 0.5 ? 2 : 1);
+        fill(foot, nextBtn());
+        return;
+      } catch (err) { toast(err.message); }
+    }
+    // selbst einschätzen
+    fill(fb, model, explain(q), extras(q, given), h('p', { class: 'muted small' }, 'Wie gut war deine Antwort?'));
+    fill(foot,
+      h('button', { class: 'btn', type: 'button', onclick: () => { grade(1); onNext(); } }, 'Nicht gewusst'),
+      h('button', { class: 'btn', type: 'button', onclick: () => { grade(2); onNext(); } }, 'Teilweise'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => { grade(3); onNext(); } }, 'Gewusst'));
+  }
+}
+
 // ---------- Ansicht ----------
 export async function showQuiz(root, id) {
   let quiz = await store.get('notebooks', id);
@@ -143,6 +235,8 @@ export async function showQuiz(root, id) {
   for (const q of quiz.questions) q.srs ||= newSrs();
   quiz.attempts ||= [];
   const DRAFT = 'notizen.exam.' + quiz.id;
+  const ex = examOf(await store.getAll('folders'), quiz.folderId); // Klausurtermin des Fachs (exam.js)
+  const { openSource, extras, slideTextOf } = helpers(() => quiz, 'quiz/' + quiz.id);
   let alive = true, saveT = 0, timerT = 0;
   const titleEl = h('div', { class: 'ed-title' }, quiz.title);
   const rightEl = h('span', { class: 'page-label' });
@@ -162,36 +256,6 @@ export async function showQuiz(root, id) {
     if (now) return go();
     saveT = setTimeout(go, 600);
   };
-  // Folie zur Frage öffnen – „Zurück“ im Editor führt wieder hierher
-  function openSource(q) {
-    const s = q.source;
-    if (!s?.noteId) return;
-    try {
-      sessionStorage.setItem('notizen.return:' + s.noteId, 'quiz/' + quiz.id);
-      sessionStorage.setItem('notizen.goto', JSON.stringify({ nb: s.noteId, page: s.page || 1 }));
-    } catch { /* egal */ }
-    location.hash = 'nb/' + s.noteId;
-  }
-  async function sourcePage(q) {
-    const s = q.source;
-    if (!s?.noteId) return null;
-    const nb = await store.get('notebooks', s.noteId);
-    const pid = nb?.pageIds?.[(s.page || 1) - 1];
-    return pid ? await store.get('pages', pid) : null;
-  }
-  const tutorFor = async (q, given) => openTutor({
-    page: await sourcePage(q),
-    title: q.topic || quiz.title,
-    question: `Frage aus meinem Quiz: ${q.type === 'cloze' ? q.q.replace(/\[\[([^\]|]+)[^\]]*\]\]/g, '___') : q.q}` +
-      (q.options ? '\nOptionen: ' + q.options.join(' | ') : '') +
-      (q.answer ? `\nMusterlösung: ${q.answer}` : '') +
-      (given != null && given !== '' ? `\nMeine Antwort: ${typeof given === 'string' ? given : JSON.stringify(given)}` : '') +
-      '\nErklär mir bitte, worum es geht und was die richtige Antwort ist.',
-  });
-  const extras = (q, given) => h('div', { class: 'qz-extras' },
-    q.source?.noteId ? h('button', { class: 'btn sm', type: 'button', onclick: () => openSource(q) }, icon('book'), `Folie ansehen (S. ${q.source.page || 1})`) : null,
-    h('button', { class: 'btn sm', type: 'button', onclick: () => (hasKey() ? tutorFor(q, given) : aiSettingsDialog()) }, icon('sparkle'), 'Tutor fragen'));
-
   // ---------- Übersicht ----------
   function overview() {
     clearInterval(timerT);
@@ -259,66 +323,15 @@ export async function showQuiz(root, id) {
       ask(q);
     };
     function grade(q, g) { // 1 = falsch, 2 = teilweise, 3 = richtig
-      q.srs = rate(q.srs, g);
+      q.srs = capDue(rate(q.srs, g), ex); // vor einer Klausur: rechtzeitig vorher wieder dran
       n++;
       if (g === 3) right++;
       if (q.srs.due - Date.now() < SOON) queue.push(q); // gleich nochmal in dieser Runde
       save();
     }
-    function ask(q) {
-      const ui = answerUI(q, null);
-      const fb = h('div', { class: 'qz-feedback' });
-      const btn = h('button', { class: 'btn primary', type: 'button', onclick: check }, 'Prüfen');
-      const foot = h('div', { class: 'qz-actions' }, btn);
-      fill(bodyEl, h('section', { class: 'qz-card' }, metaLine(q), questionText(q), ui.el, fb, foot));
-      bodyEl.querySelector('input, textarea')?.focus({ preventScroll: true });
-      async function check() {
-        const given = ui.get();
-        if (q.type === 'free') { await checkFree(given); return; }
-        const r = autoCheck(q, given);
-        ui.lock();
-        fill(fb, verdict(r.ok, q), explain(q), extras(q, given));
-        grade(q, r.ok === true ? 3 : r.ok === 'part' ? 2 : 1);
-        fill(foot, h('button', { class: 'btn primary', type: 'button', onclick: next }, 'Weiter'));
-      }
-      async function checkFree(given) {
-        ui.lock();
-        fill(foot, );
-        const model = h('div', { class: 'qz-model' }, h('b', {}, 'Musterlösung: '), q.answer || '–');
-        if (hasKey() && given?.trim()) {
-          fill(fb, h('p', { class: 'muted' }, 'KI bewertet …'));
-          try {
-            const r = await gradeFree(q, given, await slideTextOf(q));
-            const f = r.points / (q.points || 1);
-            fill(fb, verdict(f >= 0.99 ? true : f > 0 ? 'part' : false, q, `${fmtP(r.points)}/${fmtP(q.points || 1)} P`),
-              h('p', {}, r.feedback), model, explain(q), extras(q, given));
-            grade(q, f >= 0.99 ? 3 : f >= 0.5 ? 2 : 1);
-            fill(foot, h('button', { class: 'btn primary', type: 'button', onclick: next }, 'Weiter'));
-            return;
-          } catch (err) { toast(err.message); }
-        }
-        // selbst einschätzen
-        fill(fb, model, explain(q), extras(q, given), h('p', { class: 'muted small' }, 'Wie gut war deine Antwort?'));
-        fill(foot, 
-          h('button', { class: 'btn', type: 'button', onclick: () => { grade(q, 1); next(); } }, 'Nicht gewusst'),
-          h('button', { class: 'btn', type: 'button', onclick: () => { grade(q, 2); next(); } }, 'Teilweise'),
-          h('button', { class: 'btn primary', type: 'button', onclick: () => { grade(q, 3); next(); } }, 'Gewusst'));
-      }
-    }
+    const ask = q => askQuestion({ host: bodyEl, quiz, q, returnTo: 'quiz/' + quiz.id, onGraded: g => grade(q, g), onNext: next });
     next();
   }
-  const verdict = (ok, q, extra = '') => h('div', { class: 'qz-verdict ' + (ok === true ? 'ok' : ok === 'part' ? 'part' : 'bad') },
-    ok === true ? 'Richtig' : ok === 'part' ? 'Teilweise richtig' : 'Leider falsch', extra ? ' · ' + extra : '');
-  const explain = q => (q.explanation ? h('p', { class: 'qz-expl' }, q.explanation) : null);
-  async function slideTextOf(q) {
-    try {
-      const p = await sourcePage(q);
-      if (!p) return '';
-      const { docsFor } = await import('./find.js');
-      return (await docsFor([p])).docs[0]?.raw || '';
-    } catch { return ''; }
-  }
-
   // ---------- Probeklausur ----------
   function exam(draft = null) {
     const qs = quiz.questions;
@@ -439,7 +452,7 @@ export async function showQuiz(root, id) {
       const v = at.answers[q.id];
       if (!v || v.needsGrade) continue;
       const f = (v.points || 0) / (q.points || 1);
-      q.srs = rate(q.srs, f >= 0.99 ? 3 : f >= 0.5 ? 2 : 1);
+      q.srs = capDue(rate(q.srs, f >= 0.99 ? 3 : f >= 0.5 ? 2 : 1), ex);
     }
     try { localStorage.removeItem(DRAFT); } catch { /* egal */ }
     save(true);

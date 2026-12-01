@@ -1,23 +1,30 @@
-// Lernmodus: fällige Karteikarten eines Ordners (inkl. Unterordner) oder aller Ordner abfragen.
+// Lernmodus: Karteikarten und Quizfragen eines Ordners (inkl. Unterordner) oder aller Ordner abfragen.
 // Ablauf je Karte: Vorderseite → „Antwort zeigen“ → Rückseite → Bewertung (FSRS bestimmt den nächsten Termin).
+// Quizfragen werden beantwortet und geprüft (quiz.js). Hat das Fach einen Klausurtermin, gilt dessen Tagesplan (exam.js):
+// fällige Wiederholungen + die Neuen für heute, im Endspurt alles Wackelige; nach der Klausur ist das Fach pausiert.
 import { store } from './store.js';
 import { h, icon, toast } from './ui.js';
 import { isCard, renderPage, subtree, renderOcclusion, loadOcclusionImage } from './cards.js';
-import { preview, GRADES, fmtInterval } from './srs.js';
+import { preview, rate, newSrs, GRADES, fmtInterval } from './srs.js';
+import { collect, planFor, capDue, fmtDaysLeft } from './exam.js';
+import { askQuestion } from './quiz.js';
 
-const NEW_PER_SESSION = 20; // neue Karten pro Lernrunde
 const SOON = 20 * 6e4;      // Karten, die innerhalb von 20 Min wieder dran sind, bleiben in der Runde
 
 export async function showReview(root, folderId) {
   const [folders, notebooks] = await Promise.all([store.getAll('folders'), store.getAll('notebooks')]);
   const ids = subtree(folders, folderId);
   const folder = folders.find(f => f.id === folderId);
-  const now = Date.now();
-  const cards = notebooks.filter(n => isCard(n) && (!ids || ids.has(n.folderId)));
+  // Lernbares nach Fach (je Klausurtermin ein Plan); Karteikarten und Quizfragen gemeinsam
+  const groups = collect(folders, notebooks, ids);
+  const items = groups.flatMap(g => g.items.map(it => Object.assign(it, { ex: g.ex })));
+  const plans = groups.map(g => planFor(g.items, g.ex));
   const queue = [
-    ...cards.filter(c => c.srs.state !== 'new' && c.srs.due <= now).sort((a, b) => a.srs.due - b.srs.due),
-    ...cards.filter(c => c.srs.state === 'new').sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)).slice(0, NEW_PER_SESSION),
+    ...plans.flatMap(p => p.reviews),
+    ...plans.flatMap(p => p.news), // Reihenfolge aus dem Plan (Karten und Quizfragen abwechselnd)
   ];
+  const exams = groups.filter(g => g.ex).map(g => g.ex);
+  const examNote = exams.length === 1 ? ` · Klausur ${fmtDaysLeft(exams[0])}${exams[0].endspurt ? ' · Endspurt' : ''}` : '';
   const total = queue.length;
   let done = 0, again = 0, current = null, revealed = false, alive = true, busy = false;
   let last = null; // letzte Bewertung, zum Zurücknehmen: { card, srs (vorher), requeued, done, again }
@@ -31,9 +38,9 @@ export async function showReview(root, folderId) {
   const wrap = h('div', { class: 'review' },
     h('header', { class: 'ed-top' },
       h('button', { class: 'ibtn', title: 'Zurück', 'aria-label': 'Zurück', onclick: back }, icon('back')),
-      h('div', { class: 'ed-title' }, 'Lernen' + (folder ? ': ' + folder.name : '')),
+      h('div', { class: 'ed-title' }, 'Lernen' + (folder ? ': ' + folder.name : '') + examNote),
       h('div', { class: 'grow' }), progressEl, undoBtn,
-      h('button', { class: 'ibtn', title: 'Karte bearbeiten', 'aria-label': 'Karte bearbeiten', onclick: () => current && open(current.id, !!current.occl) }, icon('edit'))),
+      h('button', { class: 'ibtn', title: 'Karte bearbeiten', 'aria-label': 'Karte bearbeiten', onclick: () => current?.card && open(current.card.id, !!current.card.occl) }, icon('edit'))),
     h('div', { class: 'rv-body' }, cardEl), footEl);
   root.replaceChildren(wrap);
 
@@ -99,30 +106,54 @@ export async function showReview(root, folderId) {
     current = queue.shift();
     revealed = false;
     if (!current) return finish();
-    const c = current, e = prepare(c, true);
+    if (current.kind === 'q') return showQuestion(current);
+    if (cardEl.querySelector('.qz-card')) cardEl.replaceChildren(); // vorige Quizfrage nicht stehen lassen (Tipp darauf deckte sonst schon auf)
+    const c = current.card, e = prepare(c, true);
     for (const b of footEl.querySelectorAll('button')) b.disabled = true; // Knöpfe der vorigen Karte
     // Hinweis nur, wenn es wirklich dauert (sonst flackert er bei jedem Kartenwechsel)
     const wait = setTimeout(() => { if (alive && current === c) cardEl.replaceChildren(h('div', { class: 'muted small' }, 'Wird geladen …')); }, 300);
     let front;
     try { front = await e.front; } catch (err) { console.error(err); front = h('p', {}, 'Diese Karte konnte nicht geladen werden.'); }
     clearTimeout(wait);
-    if (!alive || current !== c) return; // Lernmodus verlassen oder Bewertung zurückgenommen
+    if (!alive || current?.card !== c) return; // Lernmodus verlassen oder Bewertung zurückgenommen
     const src = c.source?.noteId;
     cardEl.replaceChildren(h('div', { class: 'rv-label' }, c.occl ? 'Was ist hier verdeckt?' : 'Frage'), front);
     cardEl.parentElement.scrollTop = 0;
     footEl.replaceChildren(
       src ? h('button', { class: 'btn', onclick: () => open(src) }, icon('book'), 'Im Skript zeigen') : null,
       h('button', { class: 'btn primary rv-show', onclick: reveal }, 'Antwort zeigen'));
-    if (queue[0]) prepare(queue[0], false);
+    if (queue[0]?.card) prepare(queue[0].card, false);
+  }
+
+  // Quizfrage in der Lernrunde: beantworten, prüfen, Bewertung wie bei Karten (1 falsch, 2 teilweise, 3 richtig)
+  function showQuestion(it) {
+    undoBtn.disabled = true;
+    last = null;
+    footEl.replaceChildren();
+    askQuestion({ host: cardEl, quiz: it.quiz, q: it.q, returnTo: location.hash.slice(1), label: it.quiz.title,
+      onGraded: g => {
+        it.q.srs = it.srs = capDue(rate(it.q.srs || newSrs(), g), it.ex); // neue Fragen von Claude haben noch keinen Lernstand
+        saveQuiz(it.quiz);
+        if (g === 1) again++;
+        if (it.srs.due - Date.now() < SOON) queue.push(it); else done++;
+      },
+      onNext: () => show() });
+    cardEl.parentElement.scrollTop = 0;
+    if (queue[0]?.card) prepare(queue[0].card, false);
+  }
+  const quizSave = new Map();
+  function saveQuiz(quiz) {
+    clearTimeout(quizSave.get(quiz.id));
+    quizSave.set(quiz.id, setTimeout(() => { quizSave.delete(quiz.id); store.put('notebooks', quiz).catch(err => toast('Speichern fehlgeschlagen: ' + err.message)); }, 500));
   }
 
   async function reveal() {
-    if (!current || revealed) return;
+    if (!current?.card || revealed) return;
     revealed = true;
-    const c = current;
+    const it = current, c = it.card;
     let answer;
     try { answer = await prepare(c, true).back; } catch (err) { console.error(err); answer = h('p', {}, 'Die Antwort konnte nicht geladen werden.'); }
-    if (!alive || current !== c) return;
+    if (!alive || current !== it) return;
     if (c.occl) cardEl.replaceChildren(h('div', { class: 'rv-label' }, 'Antwort'), answer); // Bereich aufdecken (an derselben Stelle)
     else cardEl.append(h('div', { class: 'rv-label' }, 'Antwort'), answer);
     const options = preview(c.srs);
@@ -133,15 +164,15 @@ export async function showReview(root, folderId) {
   }
 
   async function grade(g, srs) {
-    const c = current;
+    const it = current, c = it?.card;
     if (!c || busy) return;
     busy = true;
     try {
-      last = { card: c, srs: c.srs, requeued: false, done, again };
-      c.srs = srs;
+      last = { it, srs: c.srs, requeued: false, done, again };
+      c.srs = it.srs = capDue(srs, it.ex); // vor einer Klausur: rechtzeitig vorher wieder dran
       await store.put('notebooks', c);
       if (g === 1) again++;
-      if (srs.due - Date.now() < SOON) { queue.push(c); last.requeued = true; } // kommt in dieser Runde nochmal
+      if (c.srs.due - Date.now() < SOON) { queue.push(it); last.requeued = true; } // kommt in dieser Runde nochmal
       else { done++; discard(c.id); }
       undoBtn.disabled = false;
     } finally { busy = false; }
@@ -156,13 +187,13 @@ export async function showReview(root, folderId) {
     last = null;
     undoBtn.disabled = true;
     try {
-      u.card.srs = u.srs;
-      await store.put('notebooks', u.card);
-      if (u.requeued) { const i = queue.lastIndexOf(u.card); if (i >= 0) queue.splice(i, 1); }
+      u.it.card.srs = u.it.srs = u.srs;
+      await store.put('notebooks', u.it.card);
+      if (u.requeued) { const i = queue.lastIndexOf(u.it); if (i >= 0) queue.splice(i, 1); }
       done = u.done;
       again = u.again;
-      if (current && current !== u.card) queue.unshift(current); // die gerade gezeigte Karte kommt danach
-      queue.unshift(u.card);
+      if (current && current !== u.it) queue.unshift(current); // die gerade gezeigte Karte kommt danach
+      queue.unshift(u.it);
     } finally { busy = false; }
     toast('Bewertung zurückgenommen');
     show();
@@ -171,31 +202,39 @@ export async function showReview(root, folderId) {
   function finish() {
     current = null;
     progressEl.textContent = '';
-    const next = cards.filter(c => c.srs.state !== 'new').map(c => c.srs.due).filter(d => d > Date.now()).sort((a, b) => a - b)[0];
+    const next = items.filter(it => it.srs && it.srs.state !== 'new').map(it => it.srs.due).filter(d => d > Date.now()).sort((a, b) => a - b)[0];
+    // Klausur-Prognose nach dieser Runde
+    const after = groups.filter(g => g.ex).map(g => ({ g, p: planFor(g.items, g.ex) }));
     cardEl.replaceChildren(h('div', { class: 'empty' },
       h('div', { class: 'empty-ico' }, icon('learn')),
-      h('h2', {}, total ? 'Geschafft!' : cards.length ? 'Gerade nichts fällig' : 'Noch keine Karteikarten'),
+      h('h2', {}, total ? (exams.length ? 'Für heute geschafft!' : 'Geschafft!') : items.length ? 'Gerade nichts fällig' : 'Noch nichts zum Lernen'),
       h('p', { class: 'muted' }, total
-        ? `${done} Karten wiederholt${again ? `, ${again}× „Nochmal“` : ''}.`
-        : cards.length ? 'Alle Karten hier sind auf dem neuesten Stand.' : 'Leg Karten mit dem Rahmen-Werkzeug in einer Notiz an oder über „Neue Karteikarte“.'),
-      next ? h('p', { class: 'muted small' }, `Nächste Karte fällig in ${fmtInterval(next - Date.now())}.`) : null));
+        ? `${done} wiederholt${again ? `, ${again}× „Nochmal“` : ''}.`
+        : items.length ? 'Alles hier ist auf dem neuesten Stand.' : 'Leg Karteikarten mit dem Rahmen-Werkzeug in einer Notiz an oder lass Claude ein Quiz erstellen.'),
+      ...after.map(({ g, p }) => h('p', { class: 'small' }, `${g.ex.folder.name}: Klausur ${fmtDaysLeft(g.ex)} · am Klausurtag sitzen voraussichtlich ${Math.round(p.forecast * 100)} %` + (p.unseen ? ` · ${p.unseen} noch nie gelernt` : ''))),
+      !exams.length && next ? h('p', { class: 'muted small' }, `Nächste Karte fällig in ${fmtInterval(next - Date.now())}.`) : null));
     footEl.replaceChildren(h('button', { class: 'btn primary', onclick: back }, 'Zurück'));
   }
 
   function onKey(e) {
     if (e.target.matches?.('input, textarea')) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoGrade(); }
+    else if (current?.kind === 'q') return; // Quizfrage: Knöpfe der Frage
     else if (!revealed && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); reveal(); }
     else if (revealed && /^[1-4]$/.test(e.key)) footEl.querySelectorAll('.rv-grade')[+e.key - 1]?.click();
   }
   addEventListener('keydown', onKey);
-  cardEl.addEventListener('click', () => { if (!revealed) reveal(); });
+  // Tippen auf die Karte deckt auf – nicht Klicks in einer Quizfrage („Weiter“ zeigt sonst gleich die Antwort der nächsten Karte)
+  cardEl.addEventListener('click', e => { if (!revealed && current?.card && !e.target.closest('.qz-card, button, input, textarea')) reveal(); });
 
-  if (!total && cards.length) toast('Gerade sind keine Karten fällig.');
+  if (!total && items.length) toast('Gerade ist nichts fällig.');
   show();
-  return () => {
+  return async () => {
     alive = false;
     removeEventListener('keydown', onKey);
+    for (const t of quizSave.values()) clearTimeout(t);
+    const pending = [...new Set(items.filter(it => it.quiz && quizSave.has(it.quiz.id)).map(it => it.quiz))];
+    for (const q of pending) await store.put('notebooks', q).catch(() => {});
     for (const id of [...prep.keys()]) discard(id);
   };
 }

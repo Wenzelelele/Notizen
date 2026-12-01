@@ -24,6 +24,7 @@ import { storageDialog, shrinkWithProgress } from './storage.js';
 import { mergeDialog } from './merge.js';
 import { contentResults, keywordDialog, offlineCheck, takeLibSearch, LIBQ_KEY, FIND_KEY } from './findui.js';
 import { isQuiz } from './quiz.js';
+import { collect, planFor, examOf, fmtExamDate, fmtDaysLeft, dayStart } from './exam.js';
 import { aiSettingsDialog } from './ai.js';
 
 const COVERS = ['#2f6fed', '#e0533d', '#2e9e6b', '#8a55d6', '#f0a020', '#3b4252', '#d94d8a', '#1a9bb0'];
@@ -77,7 +78,13 @@ export async function showLibrary(root) {
   const cardsIn = id => [...(cardsBy.get(id) || [])];
   // Karteikarten im ganzen Teilbaum (null = alle) und wie viele davon jetzt dran sind (fällig + neu)
   const cardsUnder = id => (id ? descendants(id).flatMap(cardsIn) : notebooks.filter(isCard));
-  const dueCount = list => { const now = Date.now(); return list.filter(c => c.srs.state === 'new' || c.srs.due <= now).length; };
+  // Lernbares (Karteikarten und Quizfragen) im Teilbaum, je Fach mit Klausurtermin ein eigener Tagesplan (exam.js).
+  // Fächer nach ihrer Klausur sind pausiert und fehlen hier.
+  const learnState = id => {
+    const groups = collect(folders, notebooks, id ? new Set(descendants(id)) : null);
+    const plans = groups.map(g => planFor(g.items, g.ex));
+    return { groups, plans, items: groups.flatMap(g => g.items), today: plans.reduce((s, p) => s + p.total, 0) };
+  };
   const pathTo = id => {
     const p = [];
     for (let f = byId(id); f && p.length < 50; f = byId(parentOf(f))) p.unshift(f);
@@ -161,7 +168,7 @@ export async function showLibrary(root) {
     const path = pathTo(current);
     const here = path[path.length - 1] || null;
     const cardsHere = isCardFolder(here); // im Karteikarten-Ordner eines Fachs
-    const learnable = cardsUnder(current), due = dueCount(learnable);
+    const ls = learnState(current), due = ls.today;
     // in einem Ordner sucht das Feld auch im Text der Skripte (Ordner samt Unterordnern)
     searchInput.placeholder = here && !cardsHere ? `In „${here.name}“ suchen – auch im Skripttext` : 'Notizen und Ordner suchen';
     syncBtn = syncButton();
@@ -171,7 +178,7 @@ export async function showLibrary(root) {
         here ? h('button', { class: 'ibtn', title: 'Zurück', 'aria-label': 'Zurück', onclick: () => go(parentOf(here), true) }, icon('back')) : null,
         h('h1', {}, here ? here.name : 'Notizen'),
         h('div', { class: 'head-actions' },
-        learnable.length ?h('button', { class: 'btn learn-btn' + (due ? ' due' : ''), title: here ? `Karteikarten in „${here.name}“ lernen` : 'Alle fälligen Karteikarten lernen', onclick: () => { location.hash = 'lernen' + (current ? '/' + current : ''); } },
+        ls.items.length ? h('button', { class: 'btn learn-btn' + (due ? ' due' : ''), title: here ? `Karteikarten und Quiz in „${here.name}“ lernen` : 'Alles lernen, was heute dran ist', onclick: () => { location.hash = 'lernen' + (current ? '/' + current : ''); } },
           icon('learn'), h('span', { class: 'hide-sm' }, 'Lernen'), due ? h('span', { class: 'badge' }, due) : null) : null,
         cardsHere ? null : h('button', { class: 'btn', onclick: e => importMenu(e.currentTarget) }, icon('upload'), h('span', { class: 'hide-sm' }, 'Importieren')),
         cardsHere ? null : h('button', { class: 'ibtn', title: 'Neuer Ordner', 'aria-label': 'Neuer Ordner', onclick: newFolder }, icon('folderPlus')),
@@ -203,11 +210,11 @@ export async function showLibrary(root) {
     const notes = notesIn(current).sort(current ? (a, b) => byOrder(a, b) || byDate(a, b) : byDate);
     const quizzes = [...(quizBy.get(current) || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const flash = cardsIn(current).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    const learnable = cardsUnder(current);
+    const ls = learnState(current);
     // oberste Ebene: schnell zurück zu dem, woran man zuletzt saß (lohnt sich, sobald es Ordner gibt)
     const recent = !current && subs.length ? recentNotes() : [];
     return [
-      learnable.length && !cardsHere ? learnPanel(learnable) : null,
+      ls.items.length && !cardsHere ? learnPanel(ls) : null,
       recent.length ? h('section', {}, h('h3', { class: 'sec-title' }, 'Zuletzt geöffnet'),
         h('div', { class: 'grid recent' }, recent.map(nb => card(nb, folderOf(nb) ? byId(folderOf(nb)).name : '')))) : null,
       subs.length ? h('section', {}, h('h3', { class: 'sec-title' }, 'Ordner'), h('div', { class: 'fgrid' }, subs.map(folderCard))) : null,
@@ -272,49 +279,102 @@ export async function showLibrary(root) {
   }
 
   // ---------- Lern-Übersicht: was heute dran ist, je Fach, und die nächsten 7 Tage ----------
-  // Alles aus dem Lernstand der Karten (nb.srs) berechnet – wird also auch zwischen den Geräten abgeglichen.
+  // Alles aus dem Lernstand (srs) der Karten und Quizfragen berechnet – wird also zwischen den Geräten abgeglichen.
+  // Fächer mit Klausurtermin: eigener Tagesplan, Prognose für den Klausurtag, Endspurt (exam.js).
   let allSubjects = false;
-  function learnPanel(cards) {
+  function learnPanel({ groups, plans, items }) {
     const now = Date.now(), t = new Date();
     // Tagesgrenzen nach Kalender (nicht 24 h): bei der Zeitumstellung hat ein Tag 23 oder 25 Stunden
     const day = i => new Date(t.getFullYear(), t.getMonth(), t.getDate() + i).getTime();
-    const start = day(0), isNew = c => c.srs.state === 'new';
-    const dueNow = cards.filter(c => !isNew(c) && c.srs.due <= now).length;
-    const fresh = cards.filter(isNew).length;
-    const today = cards.filter(c => (c.srs.last || 0) >= start).length;
-    const days = Array.from({ length: 7 }, (_, i) => cards.filter(c => !isNew(c) && c.srs.due < day(i + 1) && (i === 0 || c.srs.due >= day(i))).length);
+    const start = day(0), isNew = c => !c.srs || c.srs.state === 'new';
+    const reviews = plans.reduce((s, p) => s + p.reviews.length, 0), news = plans.reduce((s, p) => s + p.news.length, 0);
+    const today = items.filter(c => (c.srs?.last || 0) >= start).length;
+    const days = Array.from({ length: 7 }, (_, i) => items.filter(c => !isNew(c) && c.srs.due < day(i + 1) && (i === 0 || c.srs.due >= day(i))).length);
     const max = Math.max(1, ...days);
     const wd = i => new Date(day(i)).toLocaleDateString('de-DE', { weekday: 'short' }).replace('.', '');
-    // Fach = Ordner, in dem der Karteikarten-Ordner liegt; Name relativ zum gerade geöffneten Ordner
-    const bySubj = new Map();
-    for (const c of cards) {
-      const kf = byId(folderOf(c)), id = kf ? (isCardFolder(kf) ? parentOf(kf) : kf.id) : null;
-      const e = bySubj.get(id) || { id, kf: kf?.id, due: 0, fresh: 0 };
-      if (isNew(c)) e.fresh++; else if (c.srs.due <= now) e.due++;
-      bySubj.set(id, e);
-    }
-    const label = e => {
-      if (!e.id) return 'Ohne Fach';
-      const names = pathTo(e.id).map(f => f.name), skip = pathTo(current).length;
+    const label = id => {
+      if (!id) return 'Ohne Fach';
+      const names = pathTo(id).map(f => f.name), skip = pathTo(current).length;
       return names.slice(Math.min(skip, names.length - 1)).join(' › ');
     };
-    const subjects = [...bySubj.values()].sort((a, b) => b.due + b.fresh - (a.due + a.fresh) || label(a).localeCompare(label(b), 'de'));
+    // Fächer mit Klausurtermin
+    const exams = groups.map((g, k) => ({ g, p: plans[k] })).filter(x => x.g.ex).sort((a, b) => a.g.ex.at - b.g.ex.at);
+    const examRow = ({ g, p }) => {
+      const ex = g.ex, pct = Math.round((p.forecast || 0) * 100);
+      // Probeklausur vorschlagen: eine Woche und zwei, drei Tage vorher, wenn es ein Quiz gibt und länger keine war
+      const quizzes = [...new Set(g.items.filter(it => it.quiz).map(it => it.quiz))];
+      const lastAttempt = Math.max(0, ...quizzes.flatMap(q => (q.attempts || []).filter(a => a.finished).map(a => a.at)));
+      const suggest = quizzes.length && [2, 3, 7, 8].includes(ex.daysLeft) && now - lastAttempt > 3 * 864e5
+        ? quizzes.find(q => q.exam) || quizzes[0] : null;
+      return h('div', { class: 'lp-exam' + (ex.endspurt ? ' endspurt' : '') },
+        h('button', { class: 'lp-exam-main', type: 'button', onclick: () => { location.hash = 'lernen/' + ex.folder.id; } },
+          h('div', { class: 'lp-exam-top' },
+            h('b', { class: 'grow' }, label(ex.folder.id)),
+            ex.endspurt ? h('span', { class: 'lp-tag' }, 'Endspurt') : null,
+            h('span', { class: 'muted small' }, `Klausur ${fmtDaysLeft(ex)} · ${fmtExamDate(ex.at)}`)),
+          h('div', { class: 'lp-exam-line' },
+            p.total ? h('span', { class: 'badge' }, p.total) : null,
+            h('span', {}, p.total ? `heute: ${p.reviews.length} wiederholen${p.news.length ? ` + ${p.news.length} neu` : ''}` : 'für heute erledigt'),
+            p.unseen ? h('span', { class: 'muted small' }, `· ${p.unseen} noch nie gelernt`) : null),
+          h('div', { class: 'lp-forecast', title: 'Wie viel davon du am Klausurtag voraussichtlich noch weißt, wenn du ab jetzt nichts mehr lernst' },
+            h('span', { class: 'small' }, `Am Klausurtag sitzen jetzt ${pct} %`),
+            h('div', { class: 'qz-bar' + (pct < 60 ? ' low' : '') }, h('i', { style: { width: pct + '%' } })))),
+        suggest ? h('button', { class: 'linkbtn lp-suggest', type: 'button', onclick: () => { location.hash = 'quiz/' + suggest.id; } }, `Zeit für eine Probeklausur: „${suggest.title}“`) : null);
+    };
+    // ohne Termin: wie bisher je Fach (Ordner, in dem der Karteikarten-Ordner liegt)
+    const bySubj = new Map();
+    for (const { g, p } of groups.map((g, k) => ({ g, p: plans[k] })).filter(x => !x.g.ex)) {
+      const inPlan = new Set([...p.reviews, ...p.news]);
+      for (const c of g.items) {
+        const fid = c.card ? folderOf(c.card) : folderOf(c.quiz), kf = byId(fid), id = kf ? (isCardFolder(kf) ? parentOf(kf) : kf.id) : null;
+        const e = bySubj.get(id) || { id, kf: kf?.id, due: 0, fresh: 0 };
+        if (inPlan.has(c)) { if (isNew(c)) e.fresh++; else e.due++; }
+        bySubj.set(id, e);
+      }
+    }
+    const subjects = [...bySubj.values()].sort((a, b) => b.due + b.fresh - (a.due + a.fresh) || label(a.id).localeCompare(label(b.id), 'de'));
     const shown = allSubjects ? subjects : subjects.slice(0, 5);
     const stat = (n, l) => h('div', { class: 'lp-stat' }, h('b', {}, n), h('span', {}, l));
     return h('section', { class: 'learn-panel' },
       h('div', { class: 'lp-head' },
-        h('div', { class: 'lp-stats' }, stat(dueNow, 'fällig'), stat(fresh, 'neu'), stat(today, 'heute gelernt')),
+        h('div', { class: 'lp-stats' }, stat(reviews, 'fällig'), stat(news, 'neu heute'), stat(today, 'heute gelernt')),
         h('div', { class: 'lp-days', title: 'Fällige Wiederholungen in den nächsten 7 Tagen' },
           days.map((n, i) => h('div', { class: 'lp-day' + (i === 0 ? ' now' : '') },
             h('b', {}, n || ''), h('div', { class: 'lp-bar' }, h('i', { style: { height: Math.round((n / max) * 100) + '%' } })), h('span', {}, i ? wd(i) : 'heute'))))),
-      subjects.length > 1 || current === null ? h('div', { class: 'lp-subjects' },
+      exams.length ? h('div', { class: 'lp-exams' }, exams.map(examRow)) : null,
+      subjects.length && (subjects.length > 1 || current === null || exams.length) ? h('div', { class: 'lp-subjects' },
         shown.map(e => h('button', { class: 'lp-subj', type: 'button', onclick: () => { location.hash = 'lernen/' + (e.id || e.kf); } },
-          h('span', { class: 'grow' }, label(e)),
+          h('span', { class: 'grow' }, label(e.id)),
           e.due ? h('span', { class: 'badge' }, e.due) : null,
           e.fresh ? h('span', { class: 'muted small' }, e.fresh + ' neu') : null,
           !e.due && !e.fresh ? h('span', { class: 'muted small' }, 'erledigt') : null)),
         subjects.length > 5 ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { allSubjects = !allSubjects; render(); } },
           allSubjects ? 'Weniger anzeigen' : `Alle ${subjects.length} Fächer`) : null) : null);
+  }
+
+  // Klausurtermin eines Fachs (folder.exam) – danach ist das Fach pausiert
+  async function examDialog(f) {
+    const ex = examOf(folders, f.id);
+    const own = !!f.exam?.date;
+    const input = h('input', { class: 'input', type: 'date', value: f.exam?.date || '', min: new Date(dayStart() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10) });
+    const res = await modal({
+      title: 'Klausurtermin',
+      body: h('div', { class: 'help' },
+        h('p', {}, `Bis zur Klausur plant die App das Lernen für „${f.name}“ rückwärts vom Termin: jeden Tag die fälligen Wiederholungen und ein fester Anteil neuer Karten und Quizfragen, sodass drei Tage vorher alles mindestens einmal dran war. Die letzten zwei Tage sind Endspurt. Nach der Klausur ist das Fach pausiert.`),
+        !own && ex ? h('p', { class: 'muted small' }, `Gilt hier schon über „${ex.folder.name}“ (${fmtExamDate(ex.at)}).`) : null,
+        field('Datum der Klausur', input)),
+      actions: [
+        own && { label: 'Termin entfernen', value: 'del' },
+        { label: 'Abbrechen', value: null },
+        { label: 'Speichern', value: 'save', primary: true },
+      ].filter(Boolean),
+    });
+    if (res === 'save' && input.value) f.exam = { date: input.value };
+    else if (res === 'del') delete f.exam;
+    else return;
+    await store.put('folders', f);
+    render();
+    toast(f.exam ? `Klausur am ${fmtExamDate(examOf(folders, f.id).at)} – Tagesplan steht unter „Lernen“` : 'Termin entfernt');
   }
 
   let syncBtn = null;
@@ -333,8 +393,10 @@ export async function showLibrary(root) {
   }
 
   function folderCard(f) {
-    const nSub = subfolders(f.id).length, nNotes = notesIn(f.id).length, under = cardsUnder(f.id), due = dueCount(under);
-    const info = [nSub ? plural(nSub, 'Ordner', 'Ordner') : '', nNotes ? plural(nNotes, 'Notiz', 'Notizen') : '',
+    const nSub = subfolders(f.id).length, nNotes = notesIn(f.id).length, under = cardsUnder(f.id);
+    const due = learnState(f.id).today; // wie im Tagesplan (vor einer Klausur: Wiederholungen + die Neuen für heute)
+    const ex = f.exam?.date ? examOf(folders, f.id) : null;
+    const info = [ex ? (ex.paused ? 'Klausur vorbei – pausiert' : `Klausur ${fmtDaysLeft(ex)}`) : '', nSub ? plural(nSub, 'Ordner', 'Ordner') : '', nNotes ? plural(nNotes, 'Notiz', 'Notizen') : '',
       under.length ? plural(under.length, 'Karte', 'Karten') + (due ? ` (${due} dran)` : '') : ''].filter(Boolean).join(' · ') || 'leer';
     const cards = isCardFolder(f);
     return h('div', { class: 'fcard' + (cards ? ' cards' : ''), oncontextmenu: e => { e.preventDefault(); folderMenu(f, e.currentTarget); } },
@@ -670,6 +732,7 @@ export async function showLibrary(root) {
       { icon: 'search', label: 'Stichwortverzeichnis', onClick: () => { if (current !== f.id) go(f.id); showKeywords(); } },
       { icon: 'check', label: 'Offline-Check (Klausur)', onClick: () => offlineCheck(scopeNotesOf(f.id), f.name).then(() => reload()) },
       { icon: 'learn', label: 'Quiz mit Claude erstellen …', onClick: () => quizPrompt(f) },
+      { icon: 'check', label: f.exam?.date ? `Klausurtermin (${fmtExamDate(examOf(folders, f.id).at)}) …` : 'Klausurtermin …', onClick: () => examDialog(f) },
       { sep: true },
       { icon: 'file', label: 'Lange Seiten aufteilen …', onClick: async () => {
         const ids = descendants(f.id); // samt Unterordnern

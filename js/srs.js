@@ -21,6 +21,7 @@ export function preview(c, now = Date.now()) {
   const out = GRADES.map(([g]) => {
     const n = { ...c, reps: c.reps + 1, last: now };
     if (c.state === 'new') {
+      n.first = now; // zum ersten Mal gelernt (Tagesplan vor einer Klausur: wie viele Neue heute schon)
       n.d = clampD(d0(g));
       n.s = W[g - 1];
     } else {
@@ -44,6 +45,8 @@ export function preview(c, now = Date.now()) {
 export const rate = (c, g, now = Date.now()) => preview(c, now)[g - 1];
 
 export const isDue = (c, now = Date.now()) => !!c && c.due <= now;
+// Erinnerungswahrscheinlichkeit nach `days` Tagen bei Stabilität s (für die Klausur-Prognose, exam.js)
+export const retention = (days, s) => retrievability(Math.max(0, days), Math.max(0.1, s || 0.1));
 
 export function fmtInterval(ms) {
   const m = Math.round(ms / MIN);
