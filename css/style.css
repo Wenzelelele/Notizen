@@ -610,3 +610,42 @@ img[data-cover]:not([src]) { visibility: hidden; }
 .lp-forecast { display: grid; gap: 4px; }
 .lp-forecast .qz-bar { height: 5px; }
 .lp-suggest { display: block; margin: 0 14px 12px; font-size: 14px; }
+
+/* Bild zuschneiden (crop.js) */
+.crop-wrap { display: grid; gap: 10px; justify-items: center; }
+.crop-stage { position: relative; touch-action: none; user-select: none; -webkit-user-select: none; line-height: 0; max-width: 100%; }
+.crop-img { display: block; max-width: 100%; max-height: 62vh; -webkit-touch-callout: none; pointer-events: none; }
+.crop-shade { position: absolute; background: rgba(0, 0, 0, .5); pointer-events: none; }
+.crop-frame { position: absolute; outline: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .5); cursor: move; }
+.crop-third { position: absolute; pointer-events: none; border: 0 solid rgba(255, 255, 255, .45); }
+.crop-third.v { left: 33.33%; right: 33.33%; top: 0; bottom: 0; border-left-width: 1px; border-right-width: 1px; }
+.crop-third.h { top: 33.33%; bottom: 33.33%; left: 0; right: 0; border-top-width: 1px; border-bottom-width: 1px; }
+.crop-grip { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; }
+.crop-grip::after { content: ''; position: absolute; inset: 11px; background: #fff; border-radius: 50%; box-shadow: 0 1px 4px rgba(0, 0, 0, .5); }
+.crop-grip.nw { left: 0; top: 0; cursor: nwse-resize; } .crop-grip.se { left: 100%; top: 100%; cursor: nwse-resize; }
+.crop-grip.ne { left: 100%; top: 0; cursor: nesw-resize; } .crop-grip.sw { left: 0; top: 100%; cursor: nesw-resize; }
+.crop-grip.n { left: 50%; top: 0; cursor: ns-resize; } .crop-grip.s { left: 50%; top: 100%; cursor: ns-resize; }
+.crop-grip.w { left: 0; top: 50%; cursor: ew-resize; } .crop-grip.e { left: 100%; top: 50%; cursor: ew-resize; }
+.crop-grip.n::after, .crop-grip.s::after { inset: 14px 6px; border-radius: 3px; }
+.crop-grip.w::after, .crop-grip.e::after { inset: 6px 14px; border-radius: 3px; }
+.crop-foot { display: flex; gap: 12px; align-items: center; width: 100%; }
+
+/* Lernplan: Vorschau bis zur Klausur, Tagesziel */
+.lp-outlook { display: grid; gap: 4px; margin-top: 4px; }
+.lp-outlook .lp-days { flex-wrap: nowrap; overflow-x: auto; }
+.lp-outlook .lp-day { width: 28px; flex: none; }
+.lp-day.ph-learn .lp-bar i { background: var(--accent); }
+.lp-day.ph-buffer .lp-bar i { background: #9a7fd8; }
+.lp-day.ph-end .lp-bar i { background: #e0a020; opacity: .8; }
+.lp-day.ph-exam .lp-bar i { background: #d04040; opacity: .85; }
+.lp-day.ph-exam span { color: #d04040; font-weight: 700; }
+.lp-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.lp-legend span[class^="ph-"]::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; background: var(--accent); }
+.lp-legend .ph-buffer::before { background: #9a7fd8 !important; }
+.lp-legend .ph-end::before { background: #e0a020 !important; }
+.lp-legend .ph-exam::before { background: #d04040 !important; }
+.lp-warn { padding: 6px 10px; border-radius: 8px; background: rgba(224, 160, 32, .14); color: inherit; }
+.goal-box { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.goal-num { width: 90px; }
+.goal-hint { margin-top: 4px; }
+.lp-day.over b { color: #c78400; }

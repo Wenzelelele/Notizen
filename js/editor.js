@@ -8,6 +8,7 @@ import { importPdf, exportPdf, bgBlob, loadImage, encodeImage } from './pdfio.js
 import { isCard, createCard, snapshot } from './cards.js';
 import { makeCover, hasCover, coverPages } from './covers.js';
 import { calcDialog } from './calcui.js';
+import { cropDialog, cropCanvas } from './crop.js';
 import { startOcclusion } from './occlusion.js';
 import { createPageNav } from './pagenav.js';
 import { markForClaude } from './claude.js';
@@ -1030,6 +1031,7 @@ export async function openEditor(root, nbId, embed = null) {
       h('button', { onclick: duplicateSel }, 'Duplizieren'),
       h('button', { onclick: copySel }, 'Kopieren'),
       ids.size ? h('button', { onclick: calcSel }, 'Berechnen') : null,
+      iids.size === 1 && !ids.size && !tids.size ? h('button', { onclick: cropSel }, 'Zuschneiden') : null,
       ids.size || tids.size ? h('button', { onclick: e => menu(e.currentTarget, [{ swatches: [...PEN_COLORS, ...HL_COLORS], onPick: recolorSel }]) }, 'Farbe') : null);
     pv.el.append(boxEl, ...handles, barEl);
     E.sel = { pv, ids, tids, iids, boxEl, barEl, handles, box: null, inner: null };
@@ -1144,6 +1146,39 @@ export async function openEditor(root, nbId, embed = null) {
     redrawChanged(pv, before.strokes);
     renderTexts(pv);
     if (iids.size) syncAssets(pv);
+  }
+  // Ein ausgewähltes Bild zuschneiden: neue Bilddatei mit dem Ausschnitt, an derselben Stelle (Rückgängig geht)
+  async function cropSel() {
+    const sel = E.sel;
+    if (!sel || sel.iids.size !== 1) return;
+    const { pv } = sel, [iid] = sel.iids, im = (pv.page.images || []).find(x => x.id === iid);
+    const blob = im && await store.getBlob(im.key);
+    if (!blob) { toast('Das Bild ist auf diesem Gerät noch nicht geladen.'); return; }
+    const r = await cropDialog(blob);
+    if (!r || E.dead) return;
+    try {
+      const bmp = await loadImage(blob);
+      const c = cropCanvas(bmp, r);
+      bmp.close?.();
+      const nb = await encodeImage(c, 0.9);
+      c.width = c.height = 0;
+      if (!nb) throw new Error('encode');
+      const page = pv.page, cur = (page.images || []).find(x => x.id === iid);
+      if (!cur) return;
+      const key = 'img_' + uid();
+      await store.putBlob(key, nb);
+      E.unused.add(key);
+      E.unused.add(cur.key); // altes Bild erst beim Schließen löschen (Rückgängig)
+      const before = snap(page);
+      page.images = page.images.map(x => (x.id === iid
+        ? { ...x, key, x: r2(x.x + r.x * x.w), y: r2(x.y + r.y * x.h), w: r2(r.w * x.w), h: r2(r.h * x.h) } : x));
+      commit(pv, before);
+      syncAssets(pv);
+      setSelection(pv, new Set(), new Set(), new Set([iid]));
+    } catch (err) {
+      console.error(err);
+      toast('Das Bild konnte nicht zugeschnitten werden.');
+    }
   }
   // Striche/Texte/Bilder (aus der Auswahl oder der Ablage) als neue Objekte auf die Seite setzen; Bilder bekommen
   // dabei eine eigene Kopie ihrer Datei (jede Bilddatei gehört genau einer Stelle)
@@ -1754,7 +1789,7 @@ export async function openEditor(root, nbId, embed = null) {
         li('Lasso', 'Inhalt umkreisen → verschieben, löschen, duplizieren, umfärben oder kopieren. An den vier Eckpunkten ziehen ändert die Größe.'),
         li('Rechnen', 'Rechnung mit dem Lasso einkreisen → „Berechnen“: Die App liest die Handschrift, rechnet aus und schreibt das Ergebnis daneben. Falsch erkannte Zeichen antippen und korrigieren – sie lernt deine Schrift.'),
         li('Suchen', 'Lupe oben (am PC Strg + F) sucht im Text der PDF-Folien und im getippten Text dieser Notiz. In einem Ordner der Übersicht sucht das Suchfeld in allen Skripten des Ordners; ⋯ am Ordner → Stichwortverzeichnis und Offline-Check. Handschrift ist nicht durchsuchbar.'),
-        li('Bilder','⋯ → „Bild oder Foto einfügen“ (am PC auch Strg + V). Mit dem Lasso antippen wählt ein eingefügtes Bild aus: verschieben, Größe ändern, löschen.'),
+        li('Bilder','⋯ → „Bild oder Foto einfügen“ (am PC auch Strg + V). Mit dem Lasso antippen wählt ein eingefügtes Bild aus: verschieben, Größe ändern, zuschneiden, löschen.'),
         li('Text', 'Textwerkzeug (T) wählen, dann mit Finger oder Pencil auf die Seite tippen und schreiben – mit dem Finger kommt die Tastatur, mit dem Pencil geht Kritzeln/Scribble. Vorhandenen Text antippen ändert ihn. Getippter Text ist durchsuchbar. Langer Text verlängert die Seite.'),
         li('Seitenmenü', '⋯ oben rechts an jeder Seite: Vorlage, Papier, duplizieren, verschieben, löschen.'),
         li('Am PC', 'Maus zeichnet, Strg + Mausrad zoomt, Strg + Z / Strg + Y.')),

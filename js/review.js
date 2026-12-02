@@ -6,9 +6,10 @@ import { store } from './store.js';
 import { h, icon, toast } from './ui.js';
 import { isCard, renderPage, subtree, renderOcclusion, loadOcclusionImage } from './cards.js';
 import { preview, rate, newSrs, GRADES, fmtInterval } from './srs.js';
-import { collect, planFor, capDue, fmtDaysLeft } from './exam.js';
+import { collect, planGroup, capDue, fmtDaysLeft, notePace } from './exam.js';
 import { askQuestion } from './quiz.js';
 
+let shownAt = 0;
 const SOON = 20 * 6e4;      // Karten, die innerhalb von 20 Min wieder dran sind, bleiben in der Runde
 
 export async function showReview(root, folderId) {
@@ -18,7 +19,7 @@ export async function showReview(root, folderId) {
   // Lernbares nach Fach (je Klausurtermin ein Plan); Karteikarten und Quizfragen gemeinsam
   const groups = collect(folders, notebooks, ids);
   const items = groups.flatMap(g => g.items.map(it => Object.assign(it, { ex: g.ex })));
-  const plans = groups.map(g => planFor(g.items, g.ex));
+  const plans = groups.map(g => planGroup(g));
   const queue = [
     ...plans.flatMap(p => p.reviews),
     ...plans.flatMap(p => p.news), // Reihenfolge aus dem Plan (Karten und Quizfragen abwechselnd)
@@ -104,6 +105,7 @@ export async function showReview(root, folderId) {
     if (!alive) return;
     progressEl.textContent = `${Math.min(done + 1, total)} / ${total}`;
     current = queue.shift();
+    shownAt = Date.now();
     revealed = false;
     if (!current) return finish();
     if (current.kind === 'q') return showQuestion(current);
@@ -132,6 +134,7 @@ export async function showReview(root, folderId) {
     footEl.replaceChildren();
     askQuestion({ host: cardEl, quiz: it.quiz, q: it.q, returnTo: location.hash.slice(1), label: it.quiz.title,
       onGraded: g => {
+        notePace((Date.now() - shownAt) / 1000);
         it.q.srs = it.srs = capDue(rate(it.q.srs || newSrs(), g), it.ex); // neue Fragen von Claude haben noch keinen Lernstand
         saveQuiz(it.quiz);
         if (g === 1) again++;
@@ -168,6 +171,7 @@ export async function showReview(root, folderId) {
     if (!c || busy) return;
     busy = true;
     try {
+      notePace((Date.now() - shownAt) / 1000); // Tempo merken (Minutenziel → Anzahl)
       last = { it, srs: c.srs, requeued: false, done, again };
       c.srs = it.srs = capDue(srs, it.ex); // vor einer Klausur: rechtzeitig vorher wieder dran
       await store.put('notebooks', c);
@@ -204,7 +208,7 @@ export async function showReview(root, folderId) {
     progressEl.textContent = '';
     const next = items.filter(it => it.srs && it.srs.state !== 'new').map(it => it.srs.due).filter(d => d > Date.now()).sort((a, b) => a - b)[0];
     // Klausur-Prognose nach dieser Runde
-    const after = groups.filter(g => g.ex).map(g => ({ g, p: planFor(g.items, g.ex) }));
+    const after = groups.filter(g => g.ex).map(g => ({ g, p: planGroup(g) }));
     cardEl.replaceChildren(h('div', { class: 'empty' },
       h('div', { class: 'empty-ico' }, icon('learn')),
       h('h2', {}, total ? (exams.length ? 'Für heute geschafft!' : 'Geschafft!') : items.length ? 'Gerade nichts fällig' : 'Noch nichts zum Lernen'),

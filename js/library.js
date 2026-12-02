@@ -24,7 +24,7 @@ import { storageDialog, shrinkWithProgress } from './storage.js';
 import { mergeDialog } from './merge.js';
 import { contentResults, keywordDialog, offlineCheck, takeLibSearch, LIBQ_KEY, FIND_KEY } from './findui.js';
 import { isQuiz } from './quiz.js';
-import { collect, planFor, examOf, fmtExamDate, fmtDaysLeft, dayStart } from './exam.js';
+import { collect, planGroup, outlook, examOf, goalOf, goalCount, fmtGoal, pace, fmtExamDate, fmtDaysLeft, dayStart } from './exam.js';
 import { aiSettingsDialog } from './ai.js';
 
 const COVERS = ['#2f6fed', '#e0533d', '#2e9e6b', '#8a55d6', '#f0a020', '#3b4252', '#d94d8a', '#1a9bb0'];
@@ -82,7 +82,7 @@ export async function showLibrary(root) {
   // Fächer nach ihrer Klausur sind pausiert und fehlen hier.
   const learnState = id => {
     const groups = collect(folders, notebooks, id ? new Set(descendants(id)) : null);
-    const plans = groups.map(g => planFor(g.items, g.ex));
+    const plans = groups.map(g => planGroup(g));
     return { groups, plans, items: groups.flatMap(g => g.items), today: plans.reduce((s, p) => s + p.total, 0) };
   };
   const pathTo = id => {
@@ -289,7 +289,9 @@ export async function showLibrary(root) {
     const start = day(0), isNew = c => !c.srs || c.srs.state === 'new';
     const reviews = plans.reduce((s, p) => s + p.reviews.length, 0), news = plans.reduce((s, p) => s + p.news.length, 0);
     const today = items.filter(c => (c.srs?.last || 0) >= start).length;
-    const days = Array.from({ length: 7 }, (_, i) => items.filter(c => !isNew(c) && c.srs.due < day(i + 1) && (i === 0 || c.srs.due >= day(i))).length);
+    // 7-Tage-Balken nur für Fächer ohne Klausurtermin – Fächer mit Termin haben ihre eigene Vorschau bis zur Klausur
+    const open = groups.filter(g => !g.ex).flatMap(g => g.items);
+    const days = Array.from({ length: 7 }, (_, i) => open.filter(c => !isNew(c) && c.srs.due < day(i + 1) && (i === 0 || c.srs.due >= day(i))).length);
     const max = Math.max(1, ...days);
     const wd = i => new Date(day(i)).toLocaleDateString('de-DE', { weekday: 'short' }).replace('.', '');
     const label = id => {
@@ -314,8 +316,11 @@ export async function showLibrary(root) {
             h('span', { class: 'muted small' }, `Klausur ${fmtDaysLeft(ex)} · ${fmtExamDate(ex.at)}`)),
           h('div', { class: 'lp-exam-line' },
             p.total ? h('span', { class: 'badge' }, p.total) : null,
-            h('span', {}, p.total ? `heute: ${p.reviews.length} wiederholen${p.news.length ? ` + ${p.news.length} neu` : ''}` : 'für heute erledigt'),
-            p.unseen ? h('span', { class: 'muted small' }, `· ${p.unseen} noch nie gelernt`) : null),
+            h('span', {}, p.total ? `heute: ${p.reviews.length} wiederholen${p.news.length ? ` + ${p.news.length} neu` : ''}` : p.capped ? 'Tagesziel erreicht' : 'für heute erledigt'),
+            p.unseen ? h('span', { class: 'muted small' }, `· ${p.unseen} noch nie gelernt`) : null,
+            g.goal ? h('span', { class: 'muted small' }, `· Ziel ${fmtGoal(g.goal)}`) : null),
+          p.capped ? h('div', { class: 'lp-warn small' }, `Nach Plan wären heute ${p.need} dran – dein Tagesziel lässt ${p.need - p.total} liegen.${ex.daysLeft <= 3 ? ' Kurz vor der Klausur holst du das kaum noch auf.' : ' Der Rest wird auf die nächsten Tage verteilt.'}`) : null,
+          outlookBars(g),
           h('div', { class: 'lp-forecast', title: 'Wie viel davon du am Klausurtag voraussichtlich noch weißt, wenn du ab jetzt nichts mehr lernst' },
             h('span', { class: 'small' }, `Am Klausurtag sitzen jetzt ${pct} %`),
             h('div', { class: 'qz-bar' + (pct < 60 ? ' low' : '') }, h('i', { style: { width: pct + '%' } })))),
@@ -335,46 +340,98 @@ export async function showLibrary(root) {
     const subjects = [...bySubj.values()].sort((a, b) => b.due + b.fresh - (a.due + a.fresh) || label(a.id).localeCompare(label(b.id), 'de'));
     const shown = allSubjects ? subjects : subjects.slice(0, 5);
     const stat = (n, l) => h('div', { class: 'lp-stat' }, h('b', {}, n), h('span', {}, l));
+    const goalOfSubj = id => (id ? goalOf(folders, id) : null);
     return h('section', { class: 'learn-panel' },
       h('div', { class: 'lp-head' },
         h('div', { class: 'lp-stats' }, stat(reviews, 'fällig'), stat(news, 'neu heute'), stat(today, 'heute gelernt')),
-        h('div', { class: 'lp-days', title: 'Fällige Wiederholungen in den nächsten 7 Tagen' },
+        open.length ? h('div', { class: 'lp-days', title: exams.length ? 'Fächer ohne Klausurtermin: fällige Wiederholungen in den nächsten 7 Tagen' : 'Fällige Wiederholungen in den nächsten 7 Tagen' },
           days.map((n, i) => h('div', { class: 'lp-day' + (i === 0 ? ' now' : '') },
-            h('b', {}, n || ''), h('div', { class: 'lp-bar' }, h('i', { style: { height: Math.round((n / max) * 100) + '%' } })), h('span', {}, i ? wd(i) : 'heute'))))),
+            h('b', {}, n || ''), h('div', { class: 'lp-bar' }, h('i', { style: { height: Math.round((n / max) * 100) + '%' } })), h('span', {}, i ? wd(i) : 'heute')))) : null),
       exams.length ? h('div', { class: 'lp-exams' }, exams.map(examRow)) : null,
       subjects.length && (subjects.length > 1 || current === null || exams.length) ? h('div', { class: 'lp-subjects' },
         shown.map(e => h('button', { class: 'lp-subj', type: 'button', onclick: () => { location.hash = 'lernen/' + (e.id || e.kf); } },
           h('span', { class: 'grow' }, label(e.id)),
           e.due ? h('span', { class: 'badge' }, e.due) : null,
           e.fresh ? h('span', { class: 'muted small' }, e.fresh + ' neu') : null,
+          goalOfSubj(e.id) ? h('span', { class: 'muted small' }, 'Ziel ' + fmtGoal(goalOfSubj(e.id))) : null,
           !e.due && !e.fresh ? h('span', { class: 'muted small' }, 'erledigt') : null)),
         subjects.length > 5 ? h('button', { class: 'linkbtn', type: 'button', onclick: () => { allSubjects = !allSubjects; render(); } },
           allSubjects ? 'Weniger anzeigen' : `Alle ${subjects.length} Fächer`) : null) : null);
   }
 
-  // Klausurtermin eines Fachs (folder.exam) – danach ist das Fach pausiert
+  // Vorschau bis zur Klausur: je Tag, wie viel voraussichtlich dran ist (Lernen, Puffer, Endspurt, Klausur)
+  function outlookBars(g) {
+    const days = outlook(g.items, g.ex, Date.now(), g.goal);
+    if (days.length < 2) return null;
+    const max = Math.max(1, ...days.map(d => d.n));
+    const wd = at => new Date(at).toLocaleDateString('de-DE', { weekday: 'short' }).replace('.', '');
+    const tip = { learn: 'Lernen: Wiederholungen und Neue', buffer: 'Puffer: nur noch Wiederholungen', end: 'Endspurt: alles Wackelige', exam: 'Klausur' };
+    return h('div', { class: 'lp-outlook' },
+      h('div', { class: 'lp-days' }, days.map((d, i) => h('div', { class: `lp-day ph-${d.phase}${i === 0 ? ' now' : ''}${d.over ? ' over' : ''}`, title: tip[d.phase] + (d.phase === 'exam' ? '' : ` · etwa ${d.n}${d.over ? ' (Tagesziel)' : ''}`) },
+        h('b', {}, d.phase === 'exam' ? '' : d.n || ''),
+        h('div', { class: 'lp-bar' }, h('i', { style: { height: d.phase === 'exam' ? '100%' : Math.round((d.n / max) * 100) + '%' } })),
+        h('span', {}, i === 0 ? 'heute' : wd(d.at))))),
+      h('div', { class: 'lp-legend small muted' },
+        h('span', { class: 'ph-learn' }, 'Lernen'), h('span', { class: 'ph-buffer' }, 'Puffer'), h('span', { class: 'ph-end' }, 'Endspurt'), h('span', { class: 'ph-exam' }, 'Klausur'),
+        days.length <= g.ex.daysLeft ? h('span', {}, `(die ersten ${days.length} von ${g.ex.daysLeft + 1} Tagen)`) : null));
+  }
+
+  // Lernplan eines Fachs: Klausurtermin (folder.exam – danach pausiert) und Tagesziel (folder.goal)
   async function examDialog(f) {
     const ex = examOf(folders, f.id);
     const own = !!f.exam?.date;
     const input = h('input', { class: 'input', type: 'date', value: f.exam?.date || '', min: new Date(dayStart() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10) });
+    const inherited = !f.goal && goalOf(folders, f.id);
+    let mode = f.goal?.n ? 'n' : f.goal?.min ? 'min' : 'auto';
+    const num = h('input', { class: 'input goal-num', type: 'number', min: 1, max: 999, inputmode: 'numeric' });
+    const hint = h('p', { class: 'muted small goal-hint' });
+    const box = h('div', { class: 'goal-box' });
+    const need = learnState(f.id).plans.reduce((s, p) => s + p.need, 0);
+    const upd = () => {
+      const v = Math.max(0, Math.round(+num.value || 0));
+      num.hidden = mode === 'auto';
+      const plan = need ? ` Nach Plan wären es heute ${need}.` : '';
+      hint.textContent = mode === 'auto'
+        ? `Die App fragt so viel, wie der Plan braucht.${plan}`
+        : mode === 'n'
+          ? `Höchstens ${v || '…'} Karten und Fragen pro Tag – Wiederholungen zuerst, die wackeligsten vorne, dann Neue.${plan}`
+          : `Etwa ${v || '…'} Minuten pro Tag. Bei deinem Tempo (gemessen: ${Math.round(pace())} s pro Frage) sind das rund ${v ? goalCount({ min: v }) : '…'} Karten und Fragen.${plan}`;
+    };
+    const draw = () => {
+      if (mode === 'n' && !(+num.value)) num.value = 40;
+      if (mode === 'min' && !(+num.value)) num.value = 15;
+      box.replaceChildren(seg([['auto', 'Nach Plan'], ['n', 'Anzahl'], ['min', 'Minuten']], mode, v => { mode = v; num.value = (v === 'n' ? f.goal?.n : v === 'min' ? f.goal?.min : '') || ''; draw(); }), num);
+      upd();
+    };
+    num.value = f.goal?.n || f.goal?.min || '';
+    num.addEventListener('input', upd);
+    draw();
     const res = await modal({
-      title: 'Klausurtermin',
+      title: `Lernplan: ${f.name}`,
       body: h('div', { class: 'help' },
-        h('p', {}, `Bis zur Klausur plant die App das Lernen für „${f.name}“ rückwärts vom Termin: jeden Tag die fälligen Wiederholungen und ein fester Anteil neuer Karten und Quizfragen, sodass drei Tage vorher alles mindestens einmal dran war. Die letzten zwei Tage sind Endspurt. Nach der Klausur ist das Fach pausiert.`),
-        !own && ex ? h('p', { class: 'muted small' }, `Gilt hier schon über „${ex.folder.name}“ (${fmtExamDate(ex.at)}).`) : null,
-        field('Datum der Klausur', input)),
+        h('p', {}, 'Mit Klausurtermin plant die App rückwärts vom Termin: jeden Tag die fälligen Wiederholungen und ein fester Anteil neuer Karten und Quizfragen, sodass drei Tage vorher alles mindestens einmal dran war. Die letzten zwei Tage sind Endspurt, nach der Klausur ist das Fach pausiert.'),
+        !own && ex ? h('p', { class: 'muted small' }, `Termin gilt hier schon über „${ex.folder.name}“ (${fmtExamDate(ex.at)}).`) : null,
+        field('Datum der Klausur', input),
+        field('Pro Tag üben', box), hint,
+        inherited ? h('p', { class: 'muted small' }, `Ohne eigenes Ziel gilt das des übergeordneten Ordners (${fmtGoal(inherited)}).`) : null),
       actions: [
         own && { label: 'Termin entfernen', value: 'del' },
         { label: 'Abbrechen', value: null },
         { label: 'Speichern', value: 'save', primary: true },
       ].filter(Boolean),
     });
-    if (res === 'save' && input.value) f.exam = { date: input.value };
-    else if (res === 'del') delete f.exam;
+    if (res === 'save') {
+      if (input.value) f.exam = { date: input.value }; else delete f.exam;
+      const v = Math.max(1, Math.min(999, Math.round(+num.value || 0)));
+      if (mode === 'n' && +num.value) f.goal = { n: v };
+      else if (mode === 'min' && +num.value) f.goal = { min: v };
+      else delete f.goal;
+    } else if (res === 'del') delete f.exam;
     else return;
     await store.put('folders', f);
     render();
-    toast(f.exam ? `Klausur am ${fmtExamDate(examOf(folders, f.id).at)} – Tagesplan steht unter „Lernen“` : 'Termin entfernt');
+    const ex2 = f.exam ? examOf(folders, f.id) : null;
+    toast([ex2 ? `Klausur am ${fmtExamDate(ex2.at)}` : res === 'del' ? 'Termin entfernt' : '', f.goal ? `Tagesziel ${fmtGoal(f.goal)}` : ''].filter(Boolean).join(' · ') || 'Lernplan gespeichert');
   }
 
   let syncBtn = null;
@@ -732,7 +789,7 @@ export async function showLibrary(root) {
       { icon: 'search', label: 'Stichwortverzeichnis', onClick: () => { if (current !== f.id) go(f.id); showKeywords(); } },
       { icon: 'check', label: 'Offline-Check (Klausur)', onClick: () => offlineCheck(scopeNotesOf(f.id), f.name).then(() => reload()) },
       { icon: 'learn', label: 'Quiz mit Claude erstellen …', onClick: () => quizPrompt(f) },
-      { icon: 'check', label: f.exam?.date ? `Klausurtermin (${fmtExamDate(examOf(folders, f.id).at)}) …` : 'Klausurtermin …', onClick: () => examDialog(f) },
+      { icon: 'check', label: 'Lernplan (' + ([f.exam?.date ? 'Klausur ' + fmtExamDate(examOf(folders, f.id).at) : '', f.goal ? fmtGoal(f.goal) : ''].filter(Boolean).join(', ') || 'Klausur, Tagesziel') + ') …', onClick: () => examDialog(f) },
       { sep: true },
       { icon: 'file', label: 'Lange Seiten aufteilen …', onClick: async () => {
         const ids = descendants(f.id); // samt Unterordnern
