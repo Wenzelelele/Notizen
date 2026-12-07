@@ -92,12 +92,14 @@ export async function showLibrary(root) {
   };
   const descendants = id => { // Ordner-ids inkl. id selbst
     const out = [id];
-    for (let i = 0; i < out.length; i++) for (const f of subfolders(out[i])) out.push(f.id);
+    for (let i = 0; i < out.length; i++) for (const f of subfolders(out[i]).sort(byName)) out.push(f.id);
     return out;
   };
-  const byOrder = (a, b) => (a.order ?? -1) - (b.order ?? -1);
   const byDate = (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0);
-  const byName = (a, b) => a.name.localeCompare(b.name, 'de');
+  // alphabetisch, Zahlen natürlich („2_…“ vor „10_…“), Groß-/Kleinschreibung und Akzente egal
+  const ABC = new Intl.Collator('de', { numeric: true, sensitivity: 'base' });
+  const byName = (a, b) => ABC.compare(a.name || '', b.name || '');
+  const byTitle = (a, b) => ABC.compare(a.title || '', b.title || '') || byDate(a, b);
 
   // back: zu einem übergeordneten Ordner zurück → dort weitermachen, wo man war; sonst oben anfangen
   function go(id, back = false) {
@@ -213,10 +215,10 @@ export async function showLibrary(root) {
   }
   function folderParts() {
     const here = byId(current) || null, cardsHere = isCardFolder(here);
-    const subs = subfolders(current).sort((a, b) => isCardFolder(b) - isCardFolder(a) || byOrder(a, b) || byName(a, b));
-    // in Ordnern: importierte OneNote-Seiten in OneNote-Reihenfolge, eigene Notizen davor
-    const notes = notesIn(current).sort(current ? (a, b) => byOrder(a, b) || byDate(a, b) : byDate);
-    const quizzes = [...(quizBy.get(current) || [])].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    // alles alphabetisch (der Karteikarten-Ordner eines Fachs vorne); Karteikarten haben keinen Namen: neueste zuerst
+    const subs = subfolders(current).sort((a, b) => isCardFolder(b) - isCardFolder(a) || byName(a, b));
+    const notes = notesIn(current).sort(byTitle);
+    const quizzes = [...(quizBy.get(current) || [])].sort(byTitle);
     const flash = cardsIn(current).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const ls = learnState(current);
     // oberste Ebene: schnell zurück zu dem, woran man zuletzt saß (lohnt sich, sobald es Ordner gibt)
@@ -237,7 +239,7 @@ export async function showLibrary(root) {
   const scopeNotesOf = fid => {
     const order = descendants(fid).filter(id => !isCardFolder(byId(id))), ids = new Set(order);
     return notebooks.filter(nb => !isCard(nb) && !isQuiz(nb) && ids.has(folderOf(nb)))
-      .sort((a, b) => order.indexOf(folderOf(a)) - order.indexOf(folderOf(b)) || byOrder(a, b) || byDate(a, b));
+      .sort((a, b) => order.indexOf(folderOf(a)) - order.indexOf(folderOf(b)) || byTitle(a, b));
   };
   const scopeNotes = () => scopeNotesOf(current);
   function openHit(nb, pageId) {
@@ -258,7 +260,7 @@ export async function showLibrary(root) {
     const inFolder = current && !isCardFolder(byId(current));
     const scope = inFolder ? new Set(descendants(current)) : null;
     const fs = folders.filter(f => !isCardFolder(f) && hit(f.name) && (!scope || (f.id !== current && scope.has(f.id)))).sort(byName);
-    const ns = notebooks.filter(nb => !isCard(nb) && !isQuiz(nb) && hit(nb.title) && (!scope || scope.has(folderOf(nb)))).sort(byDate);
+    const ns = notebooks.filter(nb => !isCard(nb) && !isQuiz(nb) && hit(nb.title) && (!scope || scope.has(folderOf(nb)))).sort(byTitle);
     const MAX = 60;
     if (inFolder) {
       const host = h('div', { class: 'fr-host' });
@@ -747,7 +749,7 @@ export async function showLibrary(root) {
   async function pickFolder(title, selected, exclude = []) {
     const tree = [[null, 'Oberste Ebene', 0]];
     const walk = (id, depth) => {
-      for (const f of subfolders(id).sort((a, b) => byOrder(a, b) || byName(a, b))) {
+      for (const f of subfolders(id).sort(byName)) {
         if (exclude.includes(f.id) || isCardFolder(f)) continue; // Karten wandern automatisch in den Karteikarten-Ordner
         tree.push([f.id, f.name, depth]);
         walk(f.id, depth + 1);
