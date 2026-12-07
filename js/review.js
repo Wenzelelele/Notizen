@@ -3,8 +3,9 @@
 // Quizfragen werden beantwortet und geprüft (quiz.js). Hat das Fach einen Klausurtermin, gilt dessen Tagesplan (exam.js):
 // fällige Wiederholungen + die Neuen für heute, im Endspurt alles Wackelige; nach der Klausur ist das Fach pausiert.
 import { store } from './store.js';
-import { h, icon, toast, confirmDialog } from './ui.js';
+import { h, icon, toast, confirmDialog, promptText } from './ui.js';
 import { isCard, renderPage, subtree, renderOcclusion, loadOcclusionImage, trashCard, TRASH_DAYS } from './cards.js';
+const LOG_MAX = 50; // Bewertungen je Karte im Verlauf (nb.log)
 import { preview, rate, newSrs, GRADES, fmtInterval } from './srs.js';
 import { collect, planGroup, capDue, fmtDaysLeft, notePace } from './exam.js';
 import { askQuestion } from './quiz.js';
@@ -37,13 +38,16 @@ export async function showReview(root, folderId) {
   const back = () => { location.hash = ''; };
   const undoBtn = h('button', { class: 'ibtn', title: 'Letzte Bewertung zurücknehmen', 'aria-label': 'Letzte Bewertung zurücknehmen', onclick: () => undoGrade() }, icon('undo'));
   undoBtn.disabled = true;
+  // „Nicht verstanden“: Karte markieren (nb.flag = { at, note }) – Claude holt sie mit get_flagged_cards und
+  // schreibt mit resolve_flag eine Erklärung (nb.explain), die hier unter der Antwort erscheint
+  const flagBtn = h('button', { class: 'ibtn rv-flagbtn', title: 'Nicht verstanden – Claude soll es erklären', 'aria-label': 'Nicht verstanden', onclick: () => toggleFlag() }, icon('help'));
   const delBtn = h('button', { class: 'ibtn', title: 'Karte löschen', 'aria-label': 'Karte löschen', onclick: () => removeCard() }, icon('trash'));
   const wrap = h('div', { class: 'review' },
     h('header', { class: 'ed-top' },
       h('button', { class: 'ibtn', title: 'Zurück', 'aria-label': 'Zurück', onclick: back }, icon('back')),
       h('div', { class: 'ed-title' }, 'Lernen' + (folder ? ': ' + folder.name : '') + examNote),
       h('div', { class: 'grow' }), progressEl, undoBtn,
-      delBtn,
+      flagBtn, delBtn,
       h('button', { class: 'ibtn', title: 'Karte bearbeiten', 'aria-label': 'Karte bearbeiten', onclick: () => current?.card && open(current.card.id, !!current.card.occl) }, icon('edit'))),
     h('div', { class: 'rv-body' }, cardEl), footEl);
   root.replaceChildren(wrap);
@@ -113,7 +117,8 @@ export async function showReview(root, folderId) {
     current = queue.shift();
     shownAt = Date.now();
     revealed = false;
-    delBtn.hidden = !current?.card; // Quizfragen löscht man im Quiz
+    delBtn.hidden = flagBtn.hidden = !current?.card; // Quizfragen löscht man im Quiz
+    flagBtn.classList.toggle('on', !!current?.card?.flag);
     if (!current) return finish();
     if (current.kind === 'q') return showQuestion(current);
     if (cardEl.querySelector('.qz-card')) cardEl.replaceChildren(); // vorige Quizfrage nicht stehen lassen (Tipp darauf deckte sonst schon auf)
@@ -132,6 +137,24 @@ export async function showReview(root, folderId) {
       src ? h('button', { class: 'btn', onclick: () => open(src) }, icon('book'), 'Im Skript zeigen') : null,
       h('button', { class: 'btn primary rv-show', onclick: reveal }, 'Antwort zeigen'));
     if (queue[0]?.card) prepare(queue[0].card, false);
+  }
+
+  async function toggleFlag() {
+    const it = current, c = it?.card;
+    if (!c || busy) return;
+    if (c.flag) {
+      delete c.flag;
+      await store.put('notebooks', c);
+      flagBtn.classList.remove('on');
+      toast('Markierung „Nicht verstanden“ entfernt');
+      return;
+    }
+    const note = await promptText('Nicht verstanden – was ist unklar? (optional)', '', 'z. B. Warum ist das so?');
+    if (note == null || !alive || current !== it) return;
+    c.flag = { at: Date.now(), ...(note.trim() ? { note: note.trim().slice(0, 500) } : {}) };
+    await store.put('notebooks', c);
+    flagBtn.classList.add('on');
+    toast('Markiert – bitte Claude: „Erklär mir meine unklaren Karten“');
   }
 
   // Karte, die gerade dran ist, löschen (z. B. doppelt oder falsch angelegt) – danach geht es mit der nächsten weiter
@@ -189,6 +212,7 @@ export async function showReview(root, folderId) {
     if (!alive || current !== it) return;
     if (c.occl) cardEl.replaceChildren(h('div', { class: 'rv-label' }, 'Antwort'), answer); // Bereich aufdecken (an derselben Stelle)
     else cardEl.append(h('div', { class: 'rv-label' }, 'Antwort'), answer);
+    if (c.explain?.text) cardEl.append(h('div', { class: 'rv-explain' }, h('div', { class: 'rv-explain-h' }, icon('sparkle'), 'Erklärung von Claude'), h('div', {}, c.explain.text)));
     const options = preview(c.srs);
     footEl.replaceChildren(...GRADES.map(([g, label]) =>
       h('button', { class: 'btn rv-grade g' + g, onclick: () => grade(g, options[g - 1]) },
@@ -202,8 +226,10 @@ export async function showReview(root, folderId) {
     busy = true;
     try {
       notePace((Date.now() - shownAt) / 1000); // Tempo merken (Minutenziel → Anzahl)
-      last = { it, srs: c.srs, requeued: false, done, again };
+      last = { it, srs: c.srs, log: c.log, requeued: false, done, again };
       c.srs = it.srs = capDue(srs, it.ex); // vor einer Klausur: rechtzeitig vorher wieder dran
+      // Verlauf (für Claude: get_review_stats): [Zeitpunkt, Bewertung 1–4, Sekunden bis zur Bewertung], höchstens 50
+      c.log = [...(c.log || []), [Date.now(), g, Math.round((Date.now() - shownAt) / 1000)]].slice(-LOG_MAX);
       await store.put('notebooks', c);
       if (g === 1) again++;
       if (c.srs.due - Date.now() < SOON) { queue.push(it); last.requeued = true; } // kommt in dieser Runde nochmal
@@ -222,6 +248,7 @@ export async function showReview(root, folderId) {
     undoBtn.disabled = true;
     try {
       u.it.card.srs = u.it.srs = u.srs;
+      if (u.log) u.it.card.log = u.log; else delete u.it.card.log;
       await store.put('notebooks', u.it.card);
       if (u.requeued) { const i = queue.lastIndexOf(u.it); if (i >= 0) queue.splice(i, 1); }
       done = u.done;

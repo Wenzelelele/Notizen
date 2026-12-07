@@ -326,6 +326,7 @@ export async function showLibrary(root) {
             p.total ? h('span', { class: 'badge' }, p.total) : null,
             h('span', {}, p.total ? `heute: ${p.reviews.length} wiederholen${p.news.length ? ` + ${p.news.length} neu` : ''}` : p.capped ? 'Tagesziel erreicht' : 'für heute erledigt'),
             p.unseen ? h('span', { class: 'muted small' }, `· ${p.unseen} noch nie gelernt`) : null,
+            ex.startIn > 0 ? h('span', { class: 'muted small' }, `· Neue ab ${fmtExamDate(ex.start)}`) : null,
             g.goal ? h('span', { class: 'muted small' }, `· Ziel ${fmtGoal(g.goal)}`) : null),
           p.capped ? h('div', { class: 'lp-warn small' }, `Nach Plan wären heute ${p.need} dran – dein Tagesziel lässt ${p.need - p.total} liegen.${ex.daysLeft <= 3 ? ' Kurz vor der Klausur holst du das kaum noch auf.' : ' Der Rest wird auf die nächsten Tage verteilt.'}`) : null,
           outlookBars(g),
@@ -388,7 +389,9 @@ export async function showLibrary(root) {
   async function examDialog(f) {
     const ex = examOf(folders, f.id);
     const own = !!f.exam?.date;
-    const input = h('input', { class: 'input', type: 'date', value: f.exam?.date || '', min: new Date(dayStart() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10) });
+    const todayIso = new Date(dayStart() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+    const input = h('input', { class: 'input', type: 'date', value: f.exam?.date || '', min: todayIso });
+    const startIn = h('input', { class: 'input', type: 'date', value: f.exam?.start || '' });
     const inherited = !f.goal && goalOf(folders, f.id);
     let mode = f.goal?.n ? 'n' : f.goal?.min ? 'min' : 'auto';
     const num = h('input', { class: 'input goal-num', type: 'number', min: 1, max: 999, inputmode: 'numeric' });
@@ -420,6 +423,7 @@ export async function showLibrary(root) {
         h('p', {}, 'Mit Klausurtermin plant die App rückwärts vom Termin: jeden Tag die fälligen Wiederholungen und ein fester Anteil neuer Karten und Quizfragen, sodass drei Tage vorher alles mindestens einmal dran war. Die letzten zwei Tage sind Endspurt, nach der Klausur ist das Fach pausiert.'),
         !own && ex ? h('p', { class: 'muted small' }, `Termin gilt hier schon über „${ex.folder.name}“ (${fmtExamDate(ex.at)}).`) : null,
         field('Datum der Klausur', input),
+        field('Lernbeginn (optional – vorher nur Wiederholungen, keine neuen Karten)', startIn),
         field('Pro Tag üben', box), hint,
         inherited ? h('p', { class: 'muted small' }, `Ohne eigenes Ziel gilt das des übergeordneten Ordners (${fmtGoal(inherited)}).`) : null),
       actions: [
@@ -429,7 +433,7 @@ export async function showLibrary(root) {
       ].filter(Boolean),
     });
     if (res === 'save') {
-      if (input.value) f.exam = { date: input.value }; else delete f.exam;
+      if (input.value) f.exam = { date: input.value, ...(startIn.value && startIn.value < input.value ? { start: startIn.value } : {}) }; else delete f.exam;
       const v = Math.max(1, Math.min(999, Math.round(+num.value || 0)));
       if (mode === 'n' && +num.value) f.goal = { n: v };
       else if (mode === 'min' && +num.value) f.goal = { min: v };
@@ -551,12 +555,14 @@ export async function showLibrary(root) {
   function flashCard(nb) {
     const open = () => openCard(nb);
     const s = nb.srs || newSrs(), now = Date.now();
-    const state = s.state === 'new' ? 'neu' : s.due <= now ? 'dran' : 'in ' + fmtInterval(s.due - now);
-    return h('div', { class: 'fc-card', oncontextmenu: e => { e.preventDefault(); flashMenu(nb, e.currentTarget); } },
+    const state = nb.flag ? 'nicht verstanden' : nb.suspended ? 'pausiert' : s.state === 'new' ? 'neu' : s.due <= now ? 'dran' : 'in ' + fmtInterval(s.due - now);
+    const tags = (nb.tags || []).length ? h('div', { class: 'fc-tags' }, ...nb.tags.slice(0, 4).map(t => h('span', { class: 'fc-tag' }, t)), nb.tags.length > 4 ? h('span', { class: 'fc-tag' }, '+' + (nb.tags.length - 4)) : null) : null;
+    return h('div', { class: 'fc-card' + (nb.suspended ? ' suspended' : ''), oncontextmenu: e => { e.preventDefault(); flashMenu(nb, e.currentTarget); } },
       h('button', { class: 'fc-face', 'aria-label': 'Karteikarte öffnen', onclick: open }, coverImg(nb)),
       h('div', { class: 'nb-meta' },
-        h('div', { class: 'grow s' + (s.state === 'new' || s.due <= now ? ' due' : '') }, state),
-        h('button', { class: 'ibtn sm', title: 'Optionen', 'aria-label': 'Kartenoptionen', onclick: e => flashMenu(nb, e.currentTarget) }, icon('more'))));
+        h('div', { class: 'grow s' + (nb.flag ? ' flag' : !nb.suspended && (s.state === 'new' || s.due <= now) ? ' due' : '') }, state),
+        h('button', { class: 'ibtn sm', title: 'Optionen', 'aria-label': 'Kartenoptionen', onclick: e => flashMenu(nb, e.currentTarget) }, icon('more'))),
+      tags);
   }
   function flashMenu(nb, anchor) {
     menu(anchor, [
@@ -564,6 +570,20 @@ export async function showLibrary(root) {
       nb.source?.noteId && { icon: 'book', label: 'Im Skript zeigen', onClick: () => { location.hash = 'nb/' + nb.source.noteId; } },
       { icon: 'folder', label: 'In Ordner verschieben', onClick: () => moveDialog(nb) },
       { icon: 'undo', label: 'Lernstand zurücksetzen', onClick: async () => { nb.srs = newSrs(); await store.put('notebooks', nb); render(); toast('Karte gilt wieder als neu'); } },
+      nb.flag && { icon: 'help', label: 'Markierung „Nicht verstanden“ entfernen', onClick: async () => { delete nb.flag; await store.put('notebooks', nb); render(); } },
+      nb.explain && { icon: 'sparkle', label: 'Erklärung von Claude …', onClick: () => modal({ title: 'Erklärung von Claude', body: h('div', { class: 'help' }, h('p', { class: 'rv-explain-text' }, nb.explain.text), nb.explain.note ? h('p', { class: 'muted small' }, `Deine Frage: „${nb.explain.note}“`) : null), actions: [{ label: 'Erklärung löschen', value: 'del' }, { label: 'Schließen', value: null, primary: true }] }).then(async v => { if (v === 'del') { delete nb.explain; await store.put('notebooks', nb); render(); } }) },
+      { icon: nb.suspended ? 'play' : 'pause', label: nb.suspended ? 'Fortsetzen' : 'Pausieren (nicht abfragen)', onClick: async () => {
+        if (nb.suspended) delete nb.suspended; else nb.suspended = Date.now();
+        await store.put('notebooks', nb); render();
+        toast(nb.suspended ? 'Pausiert – wird nicht mehr abgefragt' : 'Wird wieder abgefragt');
+      } },
+      { icon: 'tag', label: 'Tags …', onClick: async () => {
+        const v = await promptText('Tags (mit Komma trennen)', (nb.tags || []).join(', '), 'z. B. Klausur, schwer');
+        if (v == null) return;
+        const seen = new Set(), tags = v.split(',').map(t => t.trim().replace(/\s+/g, ' ').slice(0, 40)).filter(t => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+        if (tags.length) nb.tags = tags.slice(0, 20); else delete nb.tags;
+        await store.put('notebooks', nb); render();
+      } },
       { sep: true },
       { icon: 'trash', label: 'Löschen', danger: true, onClick: async () => {
         await trashCard(nb);
@@ -778,6 +798,7 @@ export async function showLibrary(root) {
       menu(anchor, [
         { icon: 'learn', label: 'Diese Karten lernen', onClick: () => { location.hash = 'lernen/' + f.id; } },
         trash.length ? { icon: 'trash', label: `Papierkorb (${trash.length}) …`, onClick: trashDialog } : null,
+        notebooks.some(n => n.flag) ? { icon: 'help', label: `Nicht verstanden (${notebooks.filter(n => n.flag).length}) …`, onClick: flaggedDialog } : null,
         { sep: true },
         { icon: 'trash', label: 'Alle Karten löschen', danger: true, onClick: () => trashAllCards(f) },
       ]);
@@ -805,6 +826,7 @@ export async function showLibrary(root) {
         if (await splitDialog(notebooks.filter(n => ids.includes(n.folderId)))) await reload();
       } },
       trash.length ? { icon: 'trash', label: `Papierkorb (${trash.length}) …`, onClick: trashDialog } : null,
+      notebooks.some(n => n.flag) ? { icon: 'help', label: `Nicht verstanden (${notebooks.filter(n => n.flag).length}) …`, onClick: flaggedDialog } : null,
       { sep: true },
       { icon: 'trash', label: 'Ordner löschen', danger: true, onClick: () => deleteFolder(f) },
     ]);
@@ -1019,6 +1041,33 @@ export async function showLibrary(root) {
     });
   }
 
+  // Karten mit „Nicht verstanden“: Claude erklärt sie (get_flagged_cards / resolve_flag)
+  async function flaggedDialog() {
+    const list = h('div', { class: 'trash-list' });
+    const draw = async () => {
+      const items = notebooks.filter(n => n.flag).sort((a, b) => b.flag.at - a.flag.at);
+      if (!items.length) { list.replaceChildren(h('p', { class: 'muted' }, 'Keine Karten markiert.')); return; }
+      list.replaceChildren(...await Promise.all(items.map(async nb => {
+        const p = nb.occl ? null : await store.get('pages', nb.pageIds?.[0]);
+        const t = nb.occl ? 'Abdeck-Karte' : (p?.texts || []).map(x => x.text).join(' ').replace(/\s+/g, ' ').trim() || 'Karte ohne Text';
+        return h('div', { class: 'trash-row' },
+          h('div', { class: 'grow' }, h('div', { class: 'trash-t' }, t),
+            h('div', { class: 'muted small' }, `${folderPath(nb.folderId) || 'Oberste Ebene'}${nb.flag.note ? ` · „${nb.flag.note}“` : ''}`)),
+          h('button', { class: 'btn', type: 'button', onclick: () => { location.hash = (nb.occl ? 'abdecken/' : 'nb/') + nb.id; } }, 'Öffnen'),
+          h('button', { class: 'ibtn sm', type: 'button', title: 'Markierung entfernen', 'aria-label': 'Markierung entfernen', onclick: async () => { delete nb.flag; await store.put('notebooks', nb); await reload(); draw(); } }, icon('close')));
+      })));
+    };
+    await draw();
+    const prompt = 'Erklär mir bitte meine Karteikarten, die ich als „Nicht verstanden“ markiert habe (get_flagged_cards), und speichere die Erklärungen an den Karten (resolve_flag).';
+    const res = await modal({
+      title: 'Nicht verstanden',
+      body: h('div', {}, h('p', { class: 'muted small' }, 'Diese Karten hast du beim Lernen markiert. Claude kann sie erklären – die Erklärung erscheint dann beim Lernen unter der Antwort.'), list),
+      actions: [{ label: 'Auftrag für Claude kopieren', value: 'copy' }, { label: 'Schließen', value: null, primary: true }],
+      onOpen: () => list.closest('.modal')?.classList.add('wide'),
+    });
+    if (res === 'copy') { try { await navigator.clipboard.writeText(prompt); toast('Kopiert – in Claude einfügen'); } catch { toast(prompt); } }
+  }
+
   // Papierkorb: gelöschte Karteikarten wiederherstellen oder endgültig löschen
   async function trashDialog() {
     const list = h('div', { class: 'trash-list' });
@@ -1071,6 +1120,7 @@ export async function showLibrary(root) {
       { icon: 'upload', label: 'PDFs aus Safari …', onClick: () => inboxDialog(reload) },
       { icon: 'file', label: 'Speicher …', onClick: () => storageDialog(reload) },
       trash.length ? { icon: 'trash', label: `Papierkorb (${trash.length}) …`, onClick: trashDialog } : null,
+      notebooks.some(n => n.flag) ? { icon: 'help', label: `Nicht verstanden (${notebooks.filter(n => n.flag).length}) …`, onClick: flaggedDialog } : null,
       { sep: true },
       { icon: 'download', label: 'Backup exportieren', onClick: async () => {
         const pr = progress('Backup wird erstellt …');

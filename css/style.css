@@ -180,6 +180,9 @@ img[data-cover]:not([src]) { visibility: hidden; }
 .fc-card .nb-meta { margin-top: 6px; align-items: center; }
 .fc-card .s { color: var(--muted); font-size: 12px; }
 .fc-card .s.due { color: var(--accent); font-weight: 600; }
+.fc-card.suspended .fc-face { opacity: .45; }
+.fc-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.fc-tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--chip, rgba(47, 111, 237, .1)); color: var(--accent); }
 
 /* Karte aus Bereich (Rahmen im Editor) */
 .cardbox { position: absolute; z-index: 3; pointer-events: none; border: 2px dashed var(--accent); border-radius: 6px; background: rgba(47, 111, 237, .08); }
@@ -656,3 +659,10 @@ img[data-cover]:not([src]) { visibility: hidden; }
 .trash-row { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
 .trash-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trash-row .grow { min-width: 0; }
+/* „Nicht verstanden“ und Erklärung von Claude (Lernmodus) */
+.rv-flagbtn.on { color: #d97706; background: rgba(217, 119, 6, .12); }
+.fc-card .s.flag { color: #d97706; font-weight: 600; }
+.rv-explain { align-self: stretch; width: 100%; box-sizing: border-box; max-width: 900px; margin: 4px auto 0; padding: 12px 16px; border-radius: 12px; background: #fff8e6; border: 1px solid #f3d48a; color: #1c1c1e; font-size: 17px; line-height: 1.45; white-space: pre-line; }
+.rv-explain-h { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: #a16207; margin-bottom: 6px; }
+.rv-explain-h svg { width: 16px; height: 16px; }
+.rv-explain-text { white-space: pre-line; }

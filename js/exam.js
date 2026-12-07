@@ -6,6 +6,9 @@
 // - Neue Karten werden gleichmäßig auf die Tage verteilt, mit 3 Tagen Puffer: dann ist alles mindestens einmal gelernt.
 // - Endspurt (die letzten 2 Tage und der Klausurtag): alles, was am Klausurtag noch wackelt, schwächste zuerst.
 // - Nach dem Klausurtag ist das Fach pausiert: zählt nirgends mehr als fällig.
+// - Lernbeginn (folder.exam.start = 'JJJJ-MM-TT', optional): vorher kommen keine neuen Karten, nur Wiederholungen;
+//   ab dann werden die Neuen auf die Tage bis zum Puffer verteilt.
+// - Pausierte Karten (nb.suspended) zählen nirgends mit, bis man sie fortsetzt.
 // - Tagesziel (folder.goal = { n } Fragen oder { min } Minuten): höchstens so viel am Tag; Wiederholungen zuerst,
 //   die wackeligsten vorne, dann Neue. Was liegen bleibt, verteilt der Plan am nächsten Tag neu.
 import { retention } from './srs.js';
@@ -30,7 +33,8 @@ export function examOf(folders, folderId, now = Date.now()) {
 }
 function examInfo(folder, at, now) {
   const daysLeft = Math.round((at - dayStart(now)) / DAY); // 0 = heute ist die Klausur
-  return { folder, at, daysLeft, paused: daysLeft < 0, endspurt: daysLeft >= 0 && daysLeft <= ENDSPURT };
+  const st = parseDate(folder.exam?.start), startIn = st != null && st < at ? Math.max(0, Math.round((st - dayStart(now)) / DAY)) : 0;
+  return { folder, at, daysLeft, paused: daysLeft < 0, endspurt: daysLeft >= 0 && daysLeft <= ENDSPURT, start: st != null && st < at ? st : null, startIn };
 }
 export const fmtExamDate = at => new Date(at).toLocaleDateString('de-DE', { weekday: 'short', day: '2-digit', month: '2-digit' });
 export const fmtDaysLeft = ex => (ex.daysLeft === 0 ? 'heute' : ex.daysLeft === 1 ? 'morgen' : `in ${ex.daysLeft} Tagen`);
@@ -89,7 +93,8 @@ export function planFor(items, ex, now = Date.now(), goal = null) {
       const cap = Math.max(REVIEW_MIN, Math.ceil(due.length / Math.max(1, ex.daysLeft - ENDSPURT)));
       reviews = due.length > cap ? [...due].sort(weakFirst).slice(0, cap) : due;
       const days = Math.max(1, ex.daysLeft - BUFFER);
-      quota = ex.daysLeft <= BUFFER ? fresh.length : Math.max(0, Math.ceil((fresh.length + newToday) / days) - newToday);
+      quota = ex.startIn > 0 ? 0 // vor dem Lernbeginn nichts Neues
+        : ex.daysLeft <= BUFFER ? fresh.length : Math.max(0, Math.ceil((fresh.length + newToday) / days) - newToday);
     } else {
       reviews = due;
       quota = Math.max(0, 20 - newToday); // ohne Termin wie bisher: bis zu 20 neue am Tag
@@ -139,7 +144,7 @@ export function outlook(items, ex, now = Date.now(), goal = null, maxDays = 14) 
     else if (phase === 'exam') n = 0;
     else if (phase === 'end') { n = seen.filter(it => recallAt(it.srs, moment) < 0.95).length + p.unseen; unseen = 0; } // bis dahin neu Gelerntes sitzt meist noch nicht sicher
     else {
-      const neu = phase === 'learn' ? Math.ceil(unseen / Math.max(1, left - BUFFER)) : unseen;
+      const neu = i < (ex.startIn || 0) ? 0 : phase === 'learn' ? Math.ceil(unseen / Math.max(1, left - BUFFER)) : unseen;
       unseen -= neu;
       for (let k = 0; k < neu; k++) chain(i, 1);
       n = load[i] + neu;
@@ -186,7 +191,7 @@ export function collect(folders, notebooks, rootIds = null, now = Date.now()) {
     g.items.push(item);
   };
   for (const nb of notebooks) {
-    if (nb.trashedAt) continue; // im Papierkorb
+    if (nb.trashedAt || nb.suspended) continue; // im Papierkorb oder pausiert
     if (nb.kind === 'card' && nb.srs) add(nb.folderId || null, { kind: 'card', card: nb, srs: nb.srs, id: nb.id });
     else if (nb.kind === 'quiz') for (const q of nb.questions || []) add(nb.folderId || null, { kind: 'q', quiz: nb, q, srs: q.srs, id: nb.id + ':' + q.id });
   }
