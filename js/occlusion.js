@@ -36,6 +36,7 @@ export async function showOcclusion(root, id) {
     folderId = c.folderId;
     source = c.source || null;
   }
+  const wholeCard = group.some(c => c.occl.target === '*'); // „alle auf einmal“ (von Claude): eine Karte für alle Bereiche
   const returnKey = isNew ? NEW_RETURN : 'notizen.return:' + id;
   const bitmap = await loadOcclusionImage({ image });
   let sel = null, drag = null, scale = 1;
@@ -49,9 +50,9 @@ export async function showOcclusion(root, id) {
       h('button', { class: 'ibtn', title: 'Abbrechen', 'aria-label': 'Abbrechen', onclick: cancel }, icon('back')),
       h('div', { class: 'ed-title' }, 'Bereiche verdecken'),
       h('div', { class: 'grow' }),
-      seg([['all', 'Andere verdeckt'], ['one', 'Andere sichtbar']], mode, v => { mode = v; }),
+      wholeCard ? null : seg([['all', 'Andere verdeckt'], ['one', 'Andere sichtbar']], mode, v => { mode = v; }),
       delBtn, doneBtn),
-    h('div', { class: 'oc-hint muted small' }, 'Zieh Rechtecke über alles, was abgefragt werden soll – jeder Bereich wird eine Karte. Antippen wählt aus, Ziehen verschiebt.'),
+    h('div', { class: 'oc-hint muted small' }, wholeCard ? 'Eine Karte fragt alle Bereiche auf einmal ab. Zieh weitere Rechtecke auf; antippen wählt aus, Ziehen verschiebt.' : 'Zieh Rechtecke über alles, was abgefragt werden soll – jeder Bereich wird eine Karte. Antippen wählt aus, Ziehen verschiebt.'),
     stage);
   root.replaceChildren(wrap);
 
@@ -94,7 +95,7 @@ export async function showOcclusion(root, id) {
       ctx.setLineDash([]);
     }
     delBtn.disabled = !sel;
-    doneBtn.textContent = masks.length ? `Fertig (${masks.length} ${masks.length === 1 ? 'Karte' : 'Karten'})` : 'Fertig';
+    doneBtn.textContent = wholeCard ? 'Fertig' : masks.length ? `Fertig (${masks.length} ${masks.length === 1 ? 'Karte' : 'Karten'})` : 'Fertig';
   }
 
   const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -163,7 +164,17 @@ export async function showOcclusion(root, id) {
     doneBtn.disabled = true;
     const byMask = new Map(group.map(c => [c.occl.target, c]));
     const keep = new Set(masks.map(m => m.id));
-    const base = { group: groupId, image, masks: masks.map(m => ({ id: m.id, x: m.x, y: m.y, w: m.w, h: m.h })), mode };
+    const base = { group: groupId, image, masks: masks.map(m => ({ id: m.id, x: m.x, y: m.y, w: m.w, h: m.h, ...(m.label ? { label: m.label } : {}) })), mode };
+    // „Alle auf einmal“ (eine Karte für alle Bereiche, von Claude angelegt): bleibt eine Karte
+    const whole = group.find(c => c.occl.target === '*');
+    if (whole) {
+      whole.occl = { ...base, target: '*' };
+      await store.put('notebooks', whole);
+      finished = true;
+      toast('Abdeck-Karte gespeichert');
+      leave();
+      return;
+    }
     folderId = await cardFolderFor(folderId); // neue Karten in den Karteikarten-Ordner des Fachs
     for (const [i, m] of masks.entries()) {
       // Bereich schon vorhanden → Lernstand behalten; neu → neue Karte

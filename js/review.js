@@ -67,7 +67,10 @@ export async function showReview(root, folderId) {
   async function occlSide(card, bitmap, reveal) {
     const c = await renderOcclusion(card.occl, { reveal, width: sideWidth(), dpr: window.devicePixelRatio || 1, bitmap });
     c.className = 'rv-side';
-    return c;
+    // Beschriftungen (von Claude): beim Aufdecken als Text darunter
+    const o = card.occl, labels = !reveal ? [] : o.masks.filter(m => m.label && (o.target === '*' || m.id === o.target)).map(m => m.label);
+    if (!labels.length) return c;
+    return h('div', {}, c, h('div', { class: 'rv-occl-label' }, labels.length === 1 ? labels[0] : labels.map((l, i) => `${i + 1}. ${l}`).join('\n')));
   }
 
   // Seiten im Voraus zeichnen: die Rückseite der aktuellen Karte (während man über die Frage nachdenkt) und die

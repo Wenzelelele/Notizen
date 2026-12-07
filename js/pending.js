@@ -27,6 +27,15 @@ export async function finishPending() {
 
 async function finishCard(nb) {
   let open = 0;
+  if (nb.occl?.image?.pending) { // Abdeck-Karte: ein Bild für die ganze Gruppe (gleicher key)
+    const im = nb.occl.image;
+    const done = (await store.getBlob(im.key)) ? (({ pending, ...rest }) => rest)(im) : await make(im);
+    if (done) {
+      const cur = await store.get('notebooks', nb.id);
+      if (cur?.occl) { cur.occl = { ...cur.occl, image: done }; delete cur.pendingImages; await store.put('notebooks', cur); }
+    }
+    return;
+  }
   for (const pid of nb.pageIds || []) {
     const page = await store.get('pages', pid);
     if (!page) { open++; continue; } // Seite noch nicht abgeglichen

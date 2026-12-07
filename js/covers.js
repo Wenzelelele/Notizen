@@ -20,7 +20,7 @@ export const hasCover = nb => nb.kind === 'pdf' || nb.kind === 'onenote' || nb.k
 export function sigOf(nb) {
   if (!nb.occl) return coverPages(nb).join('|');
   const o = nb.occl;
-  return ['o', o.image?.key, o.target, o.mode, ...(o.masks || []).map(m => [m.id, m.x, m.y, m.w, m.h].map(v => (typeof v === 'number' ? Math.round(v) : v)).join(','))].join('|');
+  return ['o', o.image?.key, o.image?.pending ? 'p' : '', o.target, o.mode, ...(o.masks || []).map(m => [m.id, m.x, m.y, m.w, m.h].map(v => (typeof v === 'number' ? Math.round(v) : v)).join(','))].join('|');
 }
 
 export const coverEvents = new EventTarget(); // 'cover' { id, url }: neues Bild fertig

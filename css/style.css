@@ -197,6 +197,7 @@ img[data-cover]:not([src]) { visibility: hidden; }
 .rv-body { flex: 1; min-height: 0; overflow: auto; padding: 20px 16px; }
 .rv-card { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; align-items: center; cursor: pointer; }
 .rv-side { display: block; border-radius: 12px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .14), 0 6px 22px rgba(0, 0, 0, .1); }
+.rv-occl-label { margin-top: 12px; padding: 10px 14px; border-radius: 10px; background: #fff; color: #1c1c1e; font-size: 20px; font-weight: 600; white-space: pre-line; box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
 .rv-label { align-self: stretch; max-width: 900px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-top: 6px; }
 .rv-foot {
   display: flex; gap: 8px; justify-content: center; flex-wrap: wrap;

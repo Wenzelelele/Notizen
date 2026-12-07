@@ -125,7 +125,9 @@ export async function snapshot(page, region, loaded, { jpeg = false } = {}) {
 }
 
 // ---------- Abdeck-Karten (Image Occlusion) ----------
-// nb.occl = { group, image: { key, w, h }, masks: [{ id, x, y, w, h }], target: maskId, mode: 'all' | 'one' }
+// nb.occl = { group, image: { key, w, h, pending? }, masks: [{ id, x, y, w, h, label? }], target: maskId | '*', mode: 'all' | 'one' }
+// target '*': eine Karte fragt alle Bereiche auf einmal ab (von Claude, MCP create_occlusion_card). image.pending: das Bild
+// zeichnet die App erst (js/pending.js). label: was unter dem Bereich steht – wird beim Aufdecken angezeigt.
 // Eine Karte je verdecktem Bereich; alle Karten einer Gruppe teilen sich Bild und Masken.
 // mode 'all': beim Abfragen sind alle Bereiche verdeckt, 'one': nur der abgefragte.
 export const MASK = { target: '#e5484d', other: '#f5b83d' };
@@ -144,7 +146,7 @@ function roundRect(ctx, x, y, w, h, r) {
 // Masken auf ein Canvas zeichnen (Koordinaten in Bild-Einheiten); px = Größe eines Bildschirmpixels
 export function drawMasks(ctx, occl, { reveal = false, px = 1 } = {}) {
   for (const m of occl.masks) {
-    const isTarget = m.id === occl.target;
+    const isTarget = occl.target === '*' || m.id === occl.target;
     if (isTarget && reveal) { // aufgedeckt: nur Umriss
       ctx.lineWidth = 3 * px;
       ctx.strokeStyle = MASK.target;
@@ -183,6 +185,13 @@ export async function renderOcclusion(occl, { reveal = false, width = 600, dpr =
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, occl.image.w, occl.image.h);
   if (bmp) ctx.drawImage(bmp, 0, 0, occl.image.w, occl.image.h);
+  else if (occl.image.pending) { // Bild zeichnet die App gleich (pending.js)
+    ctx.fillStyle = '#8e8e93';
+    ctx.font = `${Math.max(12, occl.image.w / 24)}px -apple-system, "Segoe UI", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Bild wird erstellt …', occl.image.w / 2, occl.image.h / 2);
+  }
   if (!bitmap) bmp?.close?.();
   drawMasks(ctx, occl, { reveal, px: 1 / k });
   c.style.width = width + 'px';
@@ -196,6 +205,7 @@ export async function deleteCard(nb) {
   if (!nb.occl) return;
   const rest = (await store.getAll('notebooks')).filter(n => n.occl?.group === nb.occl.group);
   if (!rest.length) { await store.delBlob(nb.occl.image.key); return; }
+  if (nb.occl.target === '*') return; // „alle auf einmal“ hat keinen eigenen Bereich
   for (const c of rest) { // ihr Vorschaubild zeichnet die Bibliothek neu (covers.js erkennt die geänderten Bereiche)
     c.occl.masks = c.occl.masks.filter(m => m.id !== nb.occl.target);
     await store.put('notebooks', c);
