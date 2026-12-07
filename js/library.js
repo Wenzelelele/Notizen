@@ -12,7 +12,7 @@ let active = null;
 syncEvents.addEventListener('received', () => active?.reload());
 syncEvents.addEventListener('status', () => active?.status()); // nur den Sync-Knopf, nicht die ganze Bibliothek
 import { TEMPLATES, PAPER_NAMES, drawBackground } from './ink.js';
-import { isCard, createCard, deleteCard, isCardFolder, cardFolderFor, tidyCards } from './cards.js';
+import { isCard, createCard, deleteCard, isCardFolder, cardFolderFor, tidyCards, isTrashed, trashCard, restoreCard, purgeTrash, TRASH_DAYS } from './cards.js';
 import { fmtInterval, newSrs } from './srs.js';
 import { startOcclusion } from './occlusion.js';
 import { loadImage } from './pdfio.js';
@@ -108,8 +108,16 @@ export async function showLibrary(root) {
     render();
     wrap.scrollTop = back ? scrollPos.get(current || '') || 0 : 0;
   }
+  // Papierkorb: gelöschte Karten (trashedAt) gehören nicht in notebooks – sonst müsste jede Liste sie ausfiltern
+  let trash = [];
+  const loadNotebooks = async () => {
+    let all = await store.getAll('notebooks');
+    if (await purgeTrash(all)) all = await store.getAll('notebooks');
+    trash = all.filter(isTrashed);
+    return all.filter(n => !isTrashed(n));
+  };
   async function reload() {
-    [folders, notebooks] = await Promise.all([store.getAll('folders'), store.getAll('notebooks')]);
+    [folders, notebooks] = await Promise.all([store.getAll('folders'), loadNotebooks()]);
     // Karteikarten gehören in den Karteikarten-Ordner des Fachs (auch ältere oder von Claude angelegte)
     if (await tidyCards(folders, notebooks)) folders = await store.getAll('folders');
     // alte Vorschaubilder aus den Datensätzen in den Gerätespeicher umziehen (covers.js)
@@ -558,9 +566,9 @@ export async function showLibrary(root) {
       { icon: 'undo', label: 'Lernstand zurücksetzen', onClick: async () => { nb.srs = newSrs(); await store.put('notebooks', nb); render(); toast('Karte gilt wieder als neu'); } },
       { sep: true },
       { icon: 'trash', label: 'Löschen', danger: true, onClick: async () => {
-        if (!(await confirmDialog('Karteikarte löschen?', 'Die Karte und ihr Lernstand werden endgültig gelöscht.', 'Löschen', true))) return;
-        await deleteCard(nb);
+        await trashCard(nb);
         await reload();
+        toast(`Im Papierkorb – ${TRASH_DAYS} Tage lang wiederherstellbar (⋯ → Papierkorb)`);
       } },
     ]);
   }
@@ -769,8 +777,9 @@ export async function showLibrary(root) {
     if (isCardFolder(f)) {
       menu(anchor, [
         { icon: 'learn', label: 'Diese Karten lernen', onClick: () => { location.hash = 'lernen/' + f.id; } },
+        trash.length ? { icon: 'trash', label: `Papierkorb (${trash.length}) …`, onClick: trashDialog } : null,
         { sep: true },
-        { icon: 'trash', label: 'Alle Karten löschen', danger: true, onClick: () => deleteFolder(f) },
+        { icon: 'trash', label: 'Alle Karten löschen', danger: true, onClick: () => trashAllCards(f) },
       ]);
       return;
     }
@@ -795,9 +804,21 @@ export async function showLibrary(root) {
         const ids = descendants(f.id); // samt Unterordnern
         if (await splitDialog(notebooks.filter(n => ids.includes(n.folderId)))) await reload();
       } },
+      trash.length ? { icon: 'trash', label: `Papierkorb (${trash.length}) …`, onClick: trashDialog } : null,
       { sep: true },
       { icon: 'trash', label: 'Ordner löschen', danger: true, onClick: () => deleteFolder(f) },
     ]);
+  }
+
+  // Alle Karten eines Karteikarten-Ordners in den Papierkorb – der Ordner selbst bleibt (er gehört zum Fach;
+  // früher wurde er mitgelöscht, dann fand Claude seine id nicht mehr)
+  async function trashAllCards(f) {
+    const list = cardsIn(f.id);
+    if (!list.length) { toast('Hier liegen keine Karten.'); return; }
+    if (!(await confirmDialog('Alle Karten löschen?', `${plural(list.length, 'Karteikarte', 'Karteikarten')} kommen in den Papierkorb (${TRASH_DAYS} Tage wiederherstellbar).`, 'Löschen', true))) return;
+    for (const nb of list) await trashCard(nb);
+    await reload();
+    toast(`${plural(list.length, 'Karte', 'Karten')} im Papierkorb`);
   }
 
   async function deleteFolder(f) {
@@ -922,7 +943,7 @@ export async function showLibrary(root) {
       await store.del('folders', f.id);
     }
     pr.close();
-    [folders, notebooks] = await Promise.all([store.getAll('folders'), store.getAll('notebooks')]);
+    [folders, notebooks] = await Promise.all([store.getAll('folders'), loadNotebooks()]);
   }
 
   async function runPcImport(jobs) {
@@ -998,6 +1019,50 @@ export async function showLibrary(root) {
     });
   }
 
+  // Papierkorb: gelöschte Karteikarten wiederherstellen oder endgültig löschen
+  async function trashDialog() {
+    const list = h('div', { class: 'trash-list' });
+    const fmt = t => new Date(t).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
+    const frontText = async nb => {
+      if (nb.occl) return 'Abdeck-Karte';
+      const p = await store.get('pages', nb.pageIds?.[0]);
+      const t = (p?.texts || []).map(x => x.text).join(' ').replace(/\s+/g, ' ').trim();
+      return t || ((p?.images || []).length ? 'Karte mit Bild' : p?.strokes?.length ? 'Handschriftliche Karte' : 'Leere Karte');
+    };
+    let closeIt = null;
+    const draw = async () => {
+      const items = [...trash].sort((a, b) => b.trashedAt - a.trashedAt);
+      if (!items.length) { list.replaceChildren(h('p', { class: 'muted' }, 'Der Papierkorb ist leer.')); return; }
+      const rows = await Promise.all(items.map(async nb => {
+        const left = Math.max(1, Math.ceil(TRASH_DAYS - (Date.now() - nb.trashedAt) / 864e5));
+        return h('div', { class: 'trash-row' },
+          h('div', { class: 'grow' },
+            h('div', { class: 'trash-t' }, await frontText(nb)),
+            h('div', { class: 'muted small' }, `${folderPath(nb.folderId) || 'Oberste Ebene'} · gelöscht am ${fmt(nb.trashedAt)} · endgültig in ${left} ${left === 1 ? 'Tag' : 'Tagen'}`)),
+          h('button', { class: 'btn', type: 'button', onclick: async () => { await restoreCard(nb); await reload(); draw(); toast('Wiederhergestellt'); } }, 'Wiederherstellen'),
+          h('button', { class: 'ibtn sm', type: 'button', title: 'Endgültig löschen', 'aria-label': 'Endgültig löschen', onclick: async () => {
+            if (!(await confirmDialog('Endgültig löschen?', 'Die Karte und ihr Lernstand sind dann weg.', 'Löschen', true))) return;
+            await deleteCard(nb); await reload(); draw();
+          } }, icon('trash')));
+      }));
+      list.replaceChildren(...rows);
+    };
+    await draw();
+    const res = await modal({
+      title: 'Papierkorb',
+      body: close => { closeIt = close; return h('div', {}, h('p', { class: 'muted small' }, `Gelöschte Karteikarten bleiben ${TRASH_DAYS} Tage hier und werden dann endgültig gelöscht.`), list); },
+      actions: [{ label: 'Papierkorb leeren', value: 'empty', danger: true }, { label: 'Schließen', value: null, primary: true }],
+      onOpen: () => list.closest('.modal')?.classList.add('wide'),
+    });
+    if (res === 'empty' && trash.length && (await confirmDialog('Papierkorb leeren?', `${plural(trash.length, 'Karte', 'Karten')} werden endgültig gelöscht.`, 'Leeren', true))) {
+      const pr = progress('Papierkorb wird geleert …');
+      const all = [...trash];
+      for (let i = 0; i < all.length; i++) { pr.set('', i / all.length); await deleteCard(all[i]).catch(() => {}); }
+      pr.close();
+      await reload();
+    }
+  }
+
   function libMenu(anchor) {
     menu(anchor, [
       { icon: 'sync', label: 'Synchronisieren …', onClick: () => syncDialog(reload) },
@@ -1005,6 +1070,7 @@ export async function showLibrary(root) {
       { icon: 'sparkle', label: 'KI in der App (Tutor, Bewertung) …', onClick: () => aiSettingsDialog() },
       { icon: 'upload', label: 'PDFs aus Safari …', onClick: () => inboxDialog(reload) },
       { icon: 'file', label: 'Speicher …', onClick: () => storageDialog(reload) },
+      trash.length ? { icon: 'trash', label: `Papierkorb (${trash.length}) …`, onClick: trashDialog } : null,
       { sep: true },
       { icon: 'download', label: 'Backup exportieren', onClick: async () => {
         const pr = progress('Backup wird erstellt …');

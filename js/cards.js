@@ -13,6 +13,26 @@ const blankPage = nb => ({ id: uid(), notebookId: nb.id, w: CARD_W, h: CARD_H, t
 // Karteikarten liegen nicht zwischen den Notizen, sondern im Unterordner „Karteikarten“ des jeweiligen
 // Ordners (Fachs). Seine id steht fest (kf_<Ordner>), damit zwei Geräte nicht je einen eigenen anlegen.
 export const isCardFolder = f => f?.kind === 'cards';
+// Papierkorb: gelöschte Karten tragen trashedAt und sind überall ausgeblendet (Listen, Zähler, Lernen);
+// nach TRASH_DAYS Tagen löscht die App sie endgültig (purgeTrash). Claude (MCP delete_cards) legt sie genauso ab.
+export const TRASH_DAYS = 30;
+export const isTrashed = nb => !!nb?.trashedAt;
+export async function trashCard(nb) {
+  nb.trashedAt = Date.now();
+  await store.put('notebooks', nb);
+}
+export async function restoreCard(nb) {
+  delete nb.trashedAt;
+  const f = nb.folderId ? await store.get('folders', nb.folderId) : null;
+  if (!f) nb.folderId = await cardFolderFor(null); // Ordner inzwischen weg: oberste Ebene
+  await store.put('notebooks', nb);
+}
+// abgelaufene endgültig löschen; liefert true, wenn etwas gelöscht wurde
+export async function purgeTrash(notebooks, now = Date.now()) {
+  const old = notebooks.filter(n => isTrashed(n) && now - n.trashedAt > TRASH_DAYS * 864e5);
+  for (const nb of old) await deleteCard(nb).catch(err => console.warn('Papierkorb', err));
+  return old.length > 0;
+}
 export const cardFolderId = parentId => 'kf_' + (parentId || 'root');
 export async function cardFolderFor(folderId) {
   const f = folderId ? await store.get('folders', folderId) : null;

@@ -649,3 +649,9 @@ img[data-cover]:not([src]) { visibility: hidden; }
 .goal-num { width: 90px; }
 .goal-hint { margin-top: 4px; }
 .lp-day.over b { color: #c78400; }
+
+/* Papierkorb */
+.trash-list { display: flex; flex-direction: column; max-height: 55vh; overflow: auto; border-top: 1px solid var(--line); }
+.trash-row { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+.trash-t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-row .grow { min-width: 0; }

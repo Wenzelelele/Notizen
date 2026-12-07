@@ -186,6 +186,7 @@ export function collect(folders, notebooks, rootIds = null, now = Date.now()) {
     g.items.push(item);
   };
   for (const nb of notebooks) {
+    if (nb.trashedAt) continue; // im Papierkorb
     if (nb.kind === 'card' && nb.srs) add(nb.folderId || null, { kind: 'card', card: nb, srs: nb.srs, id: nb.id });
     else if (nb.kind === 'quiz') for (const q of nb.questions || []) add(nb.folderId || null, { kind: 'q', quiz: nb, q, srs: q.srs, id: nb.id + ':' + q.id });
   }

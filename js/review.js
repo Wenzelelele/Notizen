@@ -4,7 +4,7 @@
 // fällige Wiederholungen + die Neuen für heute, im Endspurt alles Wackelige; nach der Klausur ist das Fach pausiert.
 import { store } from './store.js';
 import { h, icon, toast, confirmDialog } from './ui.js';
-import { isCard, renderPage, subtree, renderOcclusion, loadOcclusionImage, deleteCard } from './cards.js';
+import { isCard, renderPage, subtree, renderOcclusion, loadOcclusionImage, trashCard, TRASH_DAYS } from './cards.js';
 import { preview, rate, newSrs, GRADES, fmtInterval } from './srs.js';
 import { collect, planGroup, capDue, fmtDaysLeft, notePace } from './exam.js';
 import { askQuestion } from './quiz.js';
@@ -13,7 +13,8 @@ let shownAt = 0;
 const SOON = 20 * 6e4;      // Karten, die innerhalb von 20 Min wieder dran sind, bleiben in der Runde
 
 export async function showReview(root, folderId) {
-  const [folders, notebooks] = await Promise.all([store.getAll('folders'), store.getAll('notebooks')]);
+  const [folders, all] = await Promise.all([store.getAll('folders'), store.getAll('notebooks')]);
+  const notebooks = all.filter(n => !n.trashedAt); // Papierkorb
   const ids = subtree(folders, folderId);
   const folder = folders.find(f => f.id === folderId);
   // Lernbares nach Fach (je Klausurtermin ein Plan); Karteikarten und Quizfragen gemeinsam
@@ -134,24 +135,17 @@ export async function showReview(root, folderId) {
   async function removeCard() {
     const it = current, c = it?.card;
     if (!c || busy) return;
-    if (!(await confirmDialog('Karte löschen?', `„${c.title || 'Karteikarte'}“ wird gelöscht – auf allen Geräten.`, 'Löschen', true))) return;
+    if (!(await confirmDialog('Karte löschen?', `Die Karte kommt in den Papierkorb (⋯ in der Übersicht) und lässt sich ${TRASH_DAYS} Tage lang wiederherstellen.`, 'Löschen', true))) return;
     if (!alive || current !== it) return;
     busy = true;
     try {
-      await deleteCard(c);
+      await trashCard(c);
       discard(c.id);
       for (let i = queue.length - 1; i >= 0; i--) if (queue[i].card?.id === c.id) queue.splice(i, 1);
       if (last?.it?.card?.id === c.id) { last = null; undoBtn.disabled = true; }
-      // Abdeck-Karten derselben Gruppe hat deleteCard geändert (Bereich entfernt): frisch laden, sonst überschriebe
-      // eine spätere Bewertung die Änderung
-      if (c.occl) for (const q of [...queue, ...items]) {
-        if (q.card?.occl?.group !== c.occl.group) continue;
-        const fresh = await store.get('notebooks', q.card.id);
-        if (fresh) { discard(q.card.id); q.card = fresh; q.srs = fresh.srs; }
-      }
       for (const list of [items, ...groups.map(g => g.items)]) { const k = list.indexOf(it); if (k >= 0) list.splice(k, 1); }
       total = Math.max(done, total - 1);
-      toast('Karte gelöscht');
+      toast('Karte im Papierkorb');
     } catch (err) {
       console.error(err);
       toast('Löschen fehlgeschlagen: ' + err.message);
