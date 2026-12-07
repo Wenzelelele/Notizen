@@ -3,8 +3,8 @@
 // Quizfragen werden beantwortet und geprüft (quiz.js). Hat das Fach einen Klausurtermin, gilt dessen Tagesplan (exam.js):
 // fällige Wiederholungen + die Neuen für heute, im Endspurt alles Wackelige; nach der Klausur ist das Fach pausiert.
 import { store } from './store.js';
-import { h, icon, toast } from './ui.js';
-import { isCard, renderPage, subtree, renderOcclusion, loadOcclusionImage } from './cards.js';
+import { h, icon, toast, confirmDialog } from './ui.js';
+import { isCard, renderPage, subtree, renderOcclusion, loadOcclusionImage, deleteCard } from './cards.js';
 import { preview, rate, newSrs, GRADES, fmtInterval } from './srs.js';
 import { collect, planGroup, capDue, fmtDaysLeft, notePace } from './exam.js';
 import { askQuestion } from './quiz.js';
@@ -26,7 +26,7 @@ export async function showReview(root, folderId) {
   ];
   const exams = groups.filter(g => g.ex).map(g => g.ex);
   const examNote = exams.length === 1 ? ` · Klausur ${fmtDaysLeft(exams[0])}${exams[0].endspurt ? ' · Endspurt' : ''}` : '';
-  const total = queue.length;
+  let total = queue.length;
   let done = 0, again = 0, current = null, revealed = false, alive = true, busy = false;
   let last = null; // letzte Bewertung, zum Zurücknehmen: { card, srs (vorher), requeued, done, again }
 
@@ -36,11 +36,13 @@ export async function showReview(root, folderId) {
   const back = () => { location.hash = ''; };
   const undoBtn = h('button', { class: 'ibtn', title: 'Letzte Bewertung zurücknehmen', 'aria-label': 'Letzte Bewertung zurücknehmen', onclick: () => undoGrade() }, icon('undo'));
   undoBtn.disabled = true;
+  const delBtn = h('button', { class: 'ibtn', title: 'Karte löschen', 'aria-label': 'Karte löschen', onclick: () => removeCard() }, icon('trash'));
   const wrap = h('div', { class: 'review' },
     h('header', { class: 'ed-top' },
       h('button', { class: 'ibtn', title: 'Zurück', 'aria-label': 'Zurück', onclick: back }, icon('back')),
       h('div', { class: 'ed-title' }, 'Lernen' + (folder ? ': ' + folder.name : '') + examNote),
       h('div', { class: 'grow' }), progressEl, undoBtn,
+      delBtn,
       h('button', { class: 'ibtn', title: 'Karte bearbeiten', 'aria-label': 'Karte bearbeiten', onclick: () => current?.card && open(current.card.id, !!current.card.occl) }, icon('edit'))),
     h('div', { class: 'rv-body' }, cardEl), footEl);
   root.replaceChildren(wrap);
@@ -107,6 +109,7 @@ export async function showReview(root, folderId) {
     current = queue.shift();
     shownAt = Date.now();
     revealed = false;
+    delBtn.hidden = !current?.card; // Quizfragen löscht man im Quiz
     if (!current) return finish();
     if (current.kind === 'q') return showQuestion(current);
     if (cardEl.querySelector('.qz-card')) cardEl.replaceChildren(); // vorige Quizfrage nicht stehen lassen (Tipp darauf deckte sonst schon auf)
@@ -125,6 +128,36 @@ export async function showReview(root, folderId) {
       src ? h('button', { class: 'btn', onclick: () => open(src) }, icon('book'), 'Im Skript zeigen') : null,
       h('button', { class: 'btn primary rv-show', onclick: reveal }, 'Antwort zeigen'));
     if (queue[0]?.card) prepare(queue[0].card, false);
+  }
+
+  // Karte, die gerade dran ist, löschen (z. B. doppelt oder falsch angelegt) – danach geht es mit der nächsten weiter
+  async function removeCard() {
+    const it = current, c = it?.card;
+    if (!c || busy) return;
+    if (!(await confirmDialog('Karte löschen?', `„${c.title || 'Karteikarte'}“ wird gelöscht – auf allen Geräten.`, 'Löschen', true))) return;
+    if (!alive || current !== it) return;
+    busy = true;
+    try {
+      await deleteCard(c);
+      discard(c.id);
+      for (let i = queue.length - 1; i >= 0; i--) if (queue[i].card?.id === c.id) queue.splice(i, 1);
+      if (last?.it?.card?.id === c.id) { last = null; undoBtn.disabled = true; }
+      // Abdeck-Karten derselben Gruppe hat deleteCard geändert (Bereich entfernt): frisch laden, sonst überschriebe
+      // eine spätere Bewertung die Änderung
+      if (c.occl) for (const q of [...queue, ...items]) {
+        if (q.card?.occl?.group !== c.occl.group) continue;
+        const fresh = await store.get('notebooks', q.card.id);
+        if (fresh) { discard(q.card.id); q.card = fresh; q.srs = fresh.srs; }
+      }
+      for (const list of [items, ...groups.map(g => g.items)]) { const k = list.indexOf(it); if (k >= 0) list.splice(k, 1); }
+      total = Math.max(done, total - 1);
+      toast('Karte gelöscht');
+    } catch (err) {
+      console.error(err);
+      toast('Löschen fehlgeschlagen: ' + err.message);
+      return;
+    } finally { busy = false; }
+    show();
   }
 
   // Quizfrage in der Lernrunde: beantworten, prüfen, Bewertung wie bei Karten (1 falsch, 2 teilweise, 3 richtig)
@@ -221,7 +254,7 @@ export async function showReview(root, folderId) {
   }
 
   function onKey(e) {
-    if (e.target.matches?.('input, textarea')) return;
+    if (e.target.matches?.('input, textarea') || document.querySelector('.modal-back')) return; // Dialog offen (z. B. Löschen)
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undoGrade(); }
     else if (current?.kind === 'q') return; // Quizfrage: Knöpfe der Frage
     else if (!revealed && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); reveal(); }

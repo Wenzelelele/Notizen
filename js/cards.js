@@ -77,6 +77,19 @@ export async function renderPage(page, { scale = 1, region = null, loaded = null
   }
   drawBackground(ctx, page, bg, r.y, r.y + r.h);
   drawImages(ctx, page.images, imgs, rect);
+  // Bild, das die App noch zeichnen muss (von Claude bestellt, js/pending.js): Platzhalter
+  for (const im of page.images || []) {
+    if (!im.pending || imgs.has(im.id)) continue;
+    ctx.fillStyle = '#f1f2f5';
+    ctx.fillRect(im.x, im.y, im.w, im.h);
+    ctx.fillStyle = '#8a8f98';
+    ctx.font = `${Math.max(16, Math.min(32, im.w / 18))}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('Bild wird erstellt …', im.x + im.w / 2, im.y + im.h / 2);
+    ctx.textAlign = 'start';
+    ctx.textBaseline = 'alphabetic';
+  }
   drawInk(ctx, page.strokes, null, rect, scale);
   for (const t of page.texts) drawText(ctx, t);
   for (const b of own) b.close?.();

@@ -7,6 +7,7 @@ import { showOcclusion } from './occlusion.js';
 import { showQuiz } from './quiz.js';
 import { versionLabel } from './version.js';
 import { startClaude, showConsent } from './claude.js';
+import { startPending } from './pending.js';
 
 const app = document.getElementById('app');
 // Claude verbindet sich gerade (Anmeldung über Supabase, siehe claude.js): nur die Zustimmungsseite zeigen
@@ -71,6 +72,7 @@ if (consentId) showConsent(app, consentId);
 else {
   startAutoSync();
   startClaude();
+  startPending();
   route().then(() => {
     try {
       if (!sessionStorage.getItem('notizen.updated')) return;
