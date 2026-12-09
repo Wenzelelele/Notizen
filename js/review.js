@@ -9,12 +9,43 @@ const LOG_MAX = 50; // Bewertungen je Karte im Verlauf (nb.log)
 import { preview, rate, newSrs, GRADES, fmtInterval } from './srs.js';
 import { collect, planGroup, capDue, fmtDaysLeft, notePace } from './exam.js';
 import { askQuestion } from './quiz.js';
+import { strokeBBox } from './ink.js';
+import { isCardsOnly } from './sync.js';
 
 let shownAt = 0;
 const SOON = 20 * 6e4;      // Karten, die innerhalb von 20 Min wieder dran sind, bleiben in der Runde
 
+// Schmaler Bildschirm (Handy hochkant): Karten groß zeigen – reine Textkarten als Text, sonst nur der beschriebene
+// Bereich der Karte (Karten sind quer, auf dem Handy wären sie sonst winzig)
+const NARROW = 640;
+const textOnly = p => !p.bg && !(p.strokes || []).length && !(p.images || []).length && (p.texts || []).some(t => String(t.text || '').trim());
+function contentBox(p) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const add = (x, y, w, hh) => { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + w); y1 = Math.max(y1, y + hh); };
+  for (const s of p.strokes || []) { const b = strokeBBox(s); add(b.x, b.y, b.w, b.h); }
+  for (const im of p.images || []) add(im.x, im.y, im.w, im.h);
+  for (const t of p.texts || []) {
+    const size = t.size || 16, w = t.w || 400, per = Math.max(8, Math.floor(w / (size * 0.52)));
+    const lines = String(t.text || '').split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / per)), 0);
+    add(t.x, t.y, w, lines * size * 1.3);
+  }
+  if (!Number.isFinite(x0)) return null;
+  const m = 24;
+  x0 = Math.max(0, x0 - m); y0 = Math.max(0, y0 - m); x1 = Math.min(p.w, x1 + m); y1 = Math.min(p.h, y1 + m);
+  const w = x1 - x0, hh = y1 - y0;
+  if (w < 40 || hh < 30) return null;
+  if (w > p.w * 0.9 && hh > p.h * 0.9) return null; // schon fast ganz voll
+  return { x: x0, y: y0, w, h: hh };
+}
+function textSide(p) {
+  const texts = [...(p.texts || [])].filter(t => String(t.text || '').trim()).sort((a, b) => a.y - b.y || a.x - b.x);
+  return h('div', { class: 'rv-side rv-text' }, texts.map(t => h('div', {
+    class: 'rv-t', style: { color: t.color && t.color !== '#1c1c1e' ? t.color : '', fontSize: Math.round(Math.max(18, Math.min(30, (t.size || 32) * 0.62))) + 'px' },
+  }, t.text)));
+}
+
 export async function showReview(root, folderId) {
-  const [folders, all] = await Promise.all([store.getAll('folders'), store.getAll('notebooks')]);
+  const [folders, all, cardsOnly] = await Promise.all([store.getAll('folders'), store.getAll('notebooks'), isCardsOnly()]);
   const notebooks = all.filter(n => !n.trashedAt); // Papierkorb
   const ids = subtree(folders, folderId);
   const folder = folders.find(f => f.id === folderId);
@@ -62,6 +93,16 @@ export async function showReview(root, folderId) {
   const blank = () => h('p', {}, '(leer)');
   async function side(page) {
     const w = sideWidth(), dpr = window.devicePixelRatio || 1;
+    if (w < NARROW) {
+      if (textOnly(page)) return textSide(page);
+      const region = contentBox(page);
+      if (region) {
+        const c = await renderPage(page, { scale: (w * dpr) / region.w, region });
+        c.style.width = w + 'px';
+        c.className = 'rv-side';
+        return c;
+      }
+    }
     const c = await renderPage(page, { scale: (w * dpr) / page.w });
     c.style.width = w + 'px';
     c.className = 'rv-side';
@@ -130,12 +171,12 @@ export async function showReview(root, folderId) {
     try { front = await e.front; } catch (err) { console.error(err); front = h('p', {}, 'Diese Karte konnte nicht geladen werden.'); }
     clearTimeout(wait);
     if (!alive || current?.card !== c) return; // Lernmodus verlassen oder Bewertung zurückgenommen
-    const src = c.source?.noteId;
+    const src = cardsOnly ? null : c.source?.noteId; // Handy (nur Karteikarten): die Skripte sind nicht hier
     cardEl.replaceChildren(h('div', { class: 'rv-label' }, c.occl ? 'Was ist hier verdeckt?' : 'Frage'), front);
     cardEl.parentElement.scrollTop = 0;
-    footEl.replaceChildren(
+    footEl.replaceChildren(...[ // replaceChildren(null) schriebe „null“ hin
       src ? h('button', { class: 'btn', onclick: () => open(src) }, icon('book'), 'Im Skript zeigen') : null,
-      h('button', { class: 'btn primary rv-show', onclick: reveal }, 'Antwort zeigen'));
+      h('button', { class: 'btn primary rv-show', onclick: reveal }, 'Antwort zeigen')].filter(Boolean));
     if (queue[0]?.card) prepare(queue[0].card, false);
   }
 

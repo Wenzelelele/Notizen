@@ -82,6 +82,9 @@ async function doSync(adapter, onProgress) {
   await flush();
 
   // 2) Herunterladen (seitenweise ab dem letzten Stand)
+  // Gerät „nur Karteikarten“ (Handy, siehe phone.js): nur Seiten von Karteikarten, Bilder erst danach (fillCards) –
+  // Skripte und PDFs bleiben in der Cloud
+  const cardsOnly = !!(await store.getMeta('cardsOnly'));
   let cursor = (await store.getMeta('cursor')) || 0, more = true, got = 0, missing = 0;
   while (more) {
     const res = await adapter.pull(cursor);
@@ -93,12 +96,19 @@ async function doSync(adapter, onProgress) {
     });
     // Reihenfolge: Bilder → Seiten → Ordner/Notizen. So zeigt eine Seite nie auf fehlende Bilder und eine Notiz
     // nie auf Seiten, die noch unterwegs sind. Jede Seite wird gleich nach dem Laden gespeichert (vier parallel).
+    let want = null; // Seiten-ids der Karteikarten
+    if (cardsOnly) {
+      want = new Set();
+      for (const n of await store.getAll('notebooks')) if (n.kind === 'card') for (const p of n.pageIds || []) want.add(p);
+      for (const c of todo) if (c.kind === 'notebooks' && c.op === 'put' && c.data?.kind === 'card') for (const p of c.data.pageIds || []) want.add(p);
+    }
     const settled = async c => {
       const local = pending.get(c.kind + ':' + c.id);
       if (local) await store.outboxDone([local]);
       if (c.kind !== 'blobs' || c.op !== 'put') onProgress(`Herunterladen: ${++got} Änderungen`, null);
     };
-    await pool(todo.filter(c => c.kind === 'blobs' && c.op === 'put'), 4, async c => {
+    if (cardsOnly) for (const c of todo) if ((c.kind === 'blobs' && c.op === 'put') || (c.kind === 'pages' && c.op === 'put' && !want.has(c.id))) await settled(c);
+    await pool(todo.filter(c => c.kind === 'blobs' && c.op === 'put' && !cardsOnly), 4, async c => {
       try { await store.putBlob(c.id, await adapter.getBlob(c.id), { sync: false }); } catch { missing++; }
       onProgress(`Herunterladen: ${++got} Änderungen`, null);
       await settled(c);
@@ -109,7 +119,7 @@ async function doSync(adapter, onProgress) {
       if (c.id.startsWith('pdf_')) await store.delMetaPrefix('pdfbg:' + c.id + ':'); // Seitenbilder dieses PDFs (nur auf dem Gerät)
       await settled(c);
     }
-    await pool(todo.filter(c => c.kind === 'pages'), 4, async c => {
+    await pool(todo.filter(c => c.kind === 'pages' && !(want && c.op === 'put' && !want.has(c.id))), 4, async c => {
       if (c.op === 'put') {
         const data = c.data ?? (c.load ? await c.load() : null);
         if (data) await store.put('pages', data, { sync: false, keepTime: true });
@@ -132,12 +142,48 @@ async function doSync(adapter, onProgress) {
     more = res.more;
     await store.setMeta('cursor', cursor);
   }
+  if (cardsOnly) { const f = await fillCards(adapter, onProgress); got += f.got; missing += f.missing; }
   await store.setMeta('lastSync', Date.now());
   if (target.startsWith('cloud:')) usedCloud = true;
   fails = 0;
   setStatus('ok');
   return { sent: box.length, received: got, missing };
 }
+
+// Gerät „nur Karteikarten“: fehlende Seiten der Karten und ihre Bilder nachladen. Bilder, die die App noch zeichnen
+// muss (pending), gibt es in der Cloud noch nicht – die kommen, sobald ein anderes Gerät sie fertig gemacht hat.
+async function fillCards(adapter, onProgress) {
+  let got = 0, missing = 0;
+  const cards = (await store.getAll('notebooks')).filter(n => n.kind === 'card' && !n.trashedAt);
+  const ids = cards.flatMap(n => n.pageIds || []);
+  const have = await store.getMany('pages', ids);
+  const lack = ids.filter((id, i) => !have[i]);
+  if (lack.length && adapter.getPage) {
+    await pool(lack, 4, async id => {
+      try { const p = await adapter.getPage(id); if (p) { await store.put('pages', p, { sync: false, keepTime: true }); got++; } } catch { missing++; }
+      onProgress(`Karteikarten laden: ${got} von ${lack.length}`, null);
+    });
+  }
+  const keys = new Set();
+  for (const p of await store.getMany('pages', ids)) for (const im of p?.images || []) if (!im.pending) keys.add(im.key);
+  for (const n of cards) if (n.occl?.image?.key && !n.occl.image.pending) keys.add(n.occl.image.key);
+  const need = [];
+  for (const k of keys) if (!(await store.getBlob(k))) need.push(k);
+  await pool(need, 4, async k => {
+    try { await store.putBlob(k, await adapter.getBlob(k), { sync: false }); got++; } catch { missing++; }
+    onProgress(`Bilder der Karten: ${got} von ${need.length}`, null);
+  });
+  return { got, missing };
+}
+
+// Gerät auf „nur Karteikarten“ umstellen bzw. zurück. Zurück auf alles: beim nächsten Abgleich wird alles geholt.
+export async function setCardsOnly(on) {
+  await store.setMeta('cardsOnly', !!on);
+  if (!on) await store.setMeta('cursor', 0); // alles nochmal holen (Seiten und Bilder, die übersprungen wurden)
+}
+export const isCardsOnly = async () => !!(await store.getMeta('cardsOnly'));
+// Handy (kleiner Bildschirm, Touch): beim ersten Start ohne Daten automatisch „nur Karteikarten“
+export const isPhone = () => Math.min(screen.width, screen.height) < 600 && matchMedia('(pointer: coarse)').matches;
 
 // ---------- Status + automatischer Abgleich (nur Cloud, nach dem ersten Abgleich) ----------
 export const syncEvents = new EventTarget();
@@ -209,7 +255,7 @@ export async function syncDialog(onDone) {
     body: h('div', { class: 'help' },
       h('p', {}, 'Angemeldet als ', h('b', {}, user.email), '. Deine Notizen werden mit deinem Cloud-Speicher abgeglichen – nach dem ersten Mal automatisch im Hintergrund.'),
       h('p', { class: 'muted small' }, first
-        ? 'Beim ersten Abgleich wird alles hoch- bzw. heruntergeladen. Das kann einige Minuten dauern – Gerät bitte nicht sperren.'
+        ? ((await store.getMeta('cardsOnly')) ? 'Auf dieses Gerät werden nur deine Karteikarten geladen (mit ihren Bildern) – Skripte und PDFs bleiben in der Cloud.' : 'Beim ersten Abgleich wird alles hoch- bzw. heruntergeladen. Das kann einige Minuten dauern – Gerät bitte nicht sperren.')
         : `Letzter Abgleich: ${last ? new Date(last).toLocaleString('de-DE') : 'noch nie'} · ${pending.length} Änderungen warten aufs Hochladen.`)),
     actions: [{ label: 'Abmelden', value: 'logout' }, { label: 'Abbrechen', value: false }, { label: 'Jetzt abgleichen', value: 'sync', primary: true }],
   });

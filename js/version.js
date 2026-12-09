@@ -1,5 +1,5 @@
 // App-Version: build-web.js setzt beim Veröffentlichen den Zeitpunkt ein (am PC bleibt es 'dev')
-export const BUILD = '2026-12-07T12:39:47.777Z';
+export const BUILD = '2026-12-09T10:05:58.393Z';
 
 export function versionLabel() {
   const d = new Date(BUILD);

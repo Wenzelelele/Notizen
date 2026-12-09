@@ -3,7 +3,7 @@ import { store, uid, newNotebook, newPage, exportBackup, importBackup } from './
 import { h, icon, menu, modal, confirmDialog, promptText, toast, progress, pickFiles, download, seg, field, safeName } from './ui.js';
 import { importPdf, exportPdf, attachPdfText } from './pdfio.js';
 import { loadIndex, importPage, hid } from './onenote.js';
-import { syncDialog, syncEvents, syncStatus, syncProblem } from './sync.js';
+import { syncDialog, syncEvents, syncStatus, syncProblem, setCardsOnly } from './sync.js';
 import { hasCover, cachedCover, loadCover, pauseCovers, adoptThumbs, coverEvents } from './covers.js';
 import { cloudConfigured, currentUser } from './cloud.js';
 
@@ -1123,6 +1123,11 @@ export async function showLibrary(root) {
       { icon: 'file', label: 'Speicher …', onClick: () => storageDialog(reload) },
       trash.length ? { icon: 'trash', label: `Papierkorb (${trash.length}) …`, onClick: trashDialog } : null,
       notebooks.some(n => n.flag) ? { icon: 'help', label: `Nicht verstanden (${notebooks.filter(n => n.flag).length}) …`, onClick: flaggedDialog } : null,
+      { icon: 'card', label: 'Dieses Gerät: nur Karteikarten …', onClick: async () => {
+        if (!(await confirmDialog('Nur Karteikarten auf diesem Gerät?', 'Gedacht fürs Handy: Die App startet mit einer einfachen Lern-Übersicht, und der Abgleich lädt nur noch Karteikarten (mit ihren Bildern) – keine Skripte und PDFs mehr. Zurück geht es dort über ⋯ → „Alles laden“.', 'Umstellen'))) return;
+        await setCardsOnly(true);
+        location.reload();
+      } },
       { sep: true },
       { icon: 'download', label: 'Backup exportieren', onClick: async () => {
         const pr = progress('Backup wird erstellt …');

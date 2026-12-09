@@ -10,6 +10,9 @@ import { CLOUD } from './config.js';
 import { cloudConfigured, currentUser, accessToken, userFiles, pool } from './cloud.js';
 import { renderPage, snapshot } from './cards.js';
 import { strokeBBox } from './ink.js';
+// Gerät „nur Karteikarten“ (Handy): hat die Skripte nicht – nichts davon hochladen
+let cardsOnlyDevice = false;
+store.getMeta('cardsOnly').then(v => { cardsOnlyDevice = !!v; }).catch(() => {});
 import { syncEvents, syncDialog } from './sync.js';
 import { docsFor } from './find.js';
 
@@ -184,7 +187,7 @@ const busyRoute = () => /^#(nb|abdecken|lernen)/.test(location.hash);
 const offlineError = err => /fetch|network|load failed|verbindung|anmeld|abgelaufen|\b40[13]\b/i.test(err?.message || '');
 
 async function work() {
-  if (Q.running || !previewsOn() || !loggedIn() || !navigator.onLine) return;
+  if (Q.running || cardsOnlyDevice || !previewsOn() || !loggedIn() || !navigator.onLine) return;
   await loadQueue();
   if (!Q.ids.size) return;
   Q.running = true;
@@ -249,7 +252,7 @@ async function gz(text) {
   return new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).blob();
 }
 async function uploadScripts() {
-  if (scriptsBusy || !loggedIn() || !navigator.onLine || typeof CompressionStream === 'undefined') return;
+  if (scriptsBusy || cardsOnlyDevice || !loggedIn() || !navigator.onLine || typeof CompressionStream === 'undefined') return;
   scriptsBusy = true;
   try {
     const done = (await store.getMeta('claudeScripts')) || {};

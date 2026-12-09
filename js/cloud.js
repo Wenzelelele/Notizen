@@ -158,5 +158,7 @@ export function cloudAdapter() {
     },
     putBlob: (k, blob) => putObject('blobs/' + k, blob),
     getBlob: k => getObject('blobs/' + k),
+    // einzelne Seite holen (Gerät „nur Karteikarten“: Kartenseiten, die beim Abgleich übersprungen wurden)
+    getPage: async id => gunzip(await getObject(pageFile(id), Date.now())),
   };
 }

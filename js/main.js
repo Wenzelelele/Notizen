@@ -8,6 +8,9 @@ import { showQuiz } from './quiz.js';
 import { versionLabel } from './version.js';
 import { startClaude, showConsent } from './claude.js';
 import { startPending } from './pending.js';
+import { showPhone } from './phone.js';
+import { isCardsOnly, isPhone, setCardsOnly } from './sync.js';
+import { store } from './store.js';
 
 const app = document.getElementById('app');
 // Claude verbindet sich gerade (Anmeldung über Supabase, siehe claude.js): nur die Zustimmungsseite zeigen
@@ -29,6 +32,7 @@ async function route() {
       : lern ? await showReview(app, lern[1] ? decodeURIComponent(lern[1]) : null)
       : occl ? await showOcclusion(app, decodeURIComponent(occl[1]))
       : quiz ? await showQuiz(app, decodeURIComponent(quiz[1]))
+      : (await isCardsOnly()) ? await showPhone(app) // Handy: nur Karteikarten
       : await showLibrary(app);
     if (my !== seq) { await d?.(); return; }
     destroy = d;
@@ -68,8 +72,16 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
   }).catch(() => {});
 }
+// Erster Start auf einem Handy (noch keine Daten): nur Karteikarten laden – Skripte und PDFs bleiben in der Cloud
+async function initDevice() {
+  try {
+    if ((await store.getMeta('cardsOnly')) != null) return;
+    const any = (await store.getAll('notebooks')).length > 0;
+    await setCardsOnly(isPhone() && !any);
+  } catch { /* egal */ }
+}
 if (consentId) showConsent(app, consentId);
-else {
+else initDevice().then(() => {
   startAutoSync();
   startClaude();
   startPending();
@@ -80,4 +92,4 @@ else {
       toast('App aktualisiert – Version vom ' + versionLabel());
     } catch { /* egal */ }
   });
-}
+});
